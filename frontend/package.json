@@ -1,0 +1,18 @@
+{
+  "name": "repocafe-frontend",
+  "version": "1.0.0",
+  "description": "RepoCafé frontend — Roastery design direction.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "vue": "^3.4.38"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.1.3",
+    "vite": "^5.4.2"
+  }
+}

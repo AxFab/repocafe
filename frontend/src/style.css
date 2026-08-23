@@ -1,0 +1,55 @@
+/* Roastery — editorial serif + sidebar, mocha ink on ivory. Design 2b. */
+
+:root {
+  --ink: #2d2016;
+  --sidebar-bg: #2d2016;
+  --sidebar-text: #f4f0e8;
+  --sidebar-muted: #b8a88f;
+  --ivory: #f4f0e8;
+  --card-bg: #fbf9f4;
+  --accent: #b39268;
+  --border: #ddd3c2;
+  --muted: #8a7a63;
+  --body-text: #5a4d3c;
+  --critical: #9b3c1e;
+  --high: #b3591e;
+  --medium: #8a7a63;
+  --low: #b0a48f;
+  --archived: #c4b8a2;
+  --success: #3d5c35;
+
+  /* Per-path git status dots: red = uncommitted changes, orange = untracked only,
+     yellow = clean but needs a push (ahead, or no remote/upstream), green = up to date. */
+  --status-red: #b0392a;
+  --status-orange: #c2793a;
+  --status-yellow: #c9a13f;
+  --status-green: #4f7a3f;
+
+  --font-serif: 'DM Serif Display', Georgia, serif;
+  --font-sans: 'Public Sans', system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--ivory);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+#app {
+  min-height: 100vh;
+}
+
+button {
+  font-family: inherit;
+}
+
+a {
+  color: inherit;
+}

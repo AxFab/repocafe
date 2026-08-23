@@ -1,0 +1,54 @@
+{
+  "name": "repocafe",
+  "version": "1.0.0",
+  "description": "RepoCafé — a local dashboard for every git repo on your machine. Electron app.",
+  "author": "Fabien Bavent",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "ELECTRON_DEV_SERVER_URL=http://localhost:5173 electron .",
+    "build": "cd frontend && npm run build",
+    "start": "electron .",
+    "dist": "npm run build && electron-builder",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:linux": "npm run build && electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^43.0.0",
+    "electron-builder": "^26.15.3",
+    "png2icons": "^2.0.1"
+  },
+  "build": {
+    "appId": "cafe.repo.app",
+    "productName": "RepoCafé",
+    "copyright": "Copyright © 2026",
+    "directories": {
+      "output": "dist-electron",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "frontend/dist/**/*",
+      "package.json",
+      "!frontend/dist/**/*.map"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.icns",
+      "target": ["dmg", "zip"],
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": ["nsis"]
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "target": ["AppImage"],
+      "category": "Development"
+    }
+  }
+}
