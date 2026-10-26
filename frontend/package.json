@@ -1,7 +1,8 @@
 {
   "name": "repocafe-frontend",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "RepoCafé frontend — Roastery design direction.",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

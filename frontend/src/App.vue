@@ -227,7 +227,7 @@ onMounted(() => {
 <style scoped>
 .layout {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
 }
 
 .sidebar {
@@ -243,6 +243,22 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 22px;
+}
+
+/* Dark-context counterpart to the main window's scrollbar in style.css — an ivory-tinted thumb
+   reads against the dark sidebar background where the light-context mocha one wouldn't. */
+.sidebar::-webkit-scrollbar {
+  width: 8px;
+}
+.sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar::-webkit-scrollbar-thumb {
+  background: rgba(244, 240, 232, 0.16);
+  border-radius: 6px;
+}
+.sidebar::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 240, 232, 0.32);
 }
 
 .logo {
@@ -382,10 +398,32 @@ onMounted(() => {
 
 .content {
   flex: 1;
+  height: 100vh;
+  overflow-y: auto;
   margin-left: 220px;
   padding: 30px 34px;
   min-width: 0;
   transition: margin-right 0.15s ease;
+}
+
+/* Light-context scrollbar for the main window's own scroll — moved here from style.css's old
+   `html` selector now that .content is its own scroll container instead of the page. Living on
+   .content (rather than html) means it renders at .content's inner-right edge, which naturally
+   sits just left of the terminal panel once contentStyle's margin-right pushes .content over,
+   instead of staying pinned to the outer viewport edge underneath the panel. */
+.content::-webkit-scrollbar {
+  width: 10px;
+}
+.content::-webkit-scrollbar-track {
+  background: transparent;
+}
+.content::-webkit-scrollbar-thumb {
+  background: rgba(45, 32, 22, 0.16);
+  border-radius: 6px;
+  border: 2px solid var(--ivory);
+}
+.content::-webkit-scrollbar-thumb:hover {
+  background: rgba(45, 32, 22, 0.3);
 }
 
 .content-header {

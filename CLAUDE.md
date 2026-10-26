@@ -12,9 +12,9 @@ terminal panel. Single-user, local-only Electron desktop app: no server, no auth
 calls beyond `git` itself.
 
 Stack: Electron main process (Node) + Vue 3/Vite renderer, talking to each other over IPC only —
-no HTTP, no fetch, no SSE/WebSocket anywhere in the app. Persistence is `node:sqlite`
-(`DatabaseSync`), Node's built-in SQLite module, chosen specifically so there's no native module
-to rebuild against Electron's bundled Node. Plain JavaScript, no TypeScript, no build step for the
+no HTTP, no fetch, no SSE/WebSocket anywhere in the app. Persistence is `@axfab/pocket-db`, an
+embedded single-file document store (pure JavaScript, synchronous API), chosen specifically so
+there's no native module to rebuild against Electron's bundled Node. Plain JavaScript, no TypeScript, no build step for the
 main process. Design direction is "Roastery" (2b) — see `frontend/src/style.css` for the CSS
 custom properties (`--ink`, `--sidebar-bg`, `--accent`, etc.) and fonts (DM Serif Display + Public
 Sans). Status badges use a rubber-stamp motif (bordered box, uppercase, wide letter-spacing,
@@ -32,7 +32,7 @@ npm run dev                  # terminal 2 — Electron, loads the dev server URL
 `npm start` (after `npm run build`) runs the built frontend with no dev server at all — one
 process, nothing listening on any port.
 
-First run creates `~/.repocafe/config.json` and `~/.repocafe/db.sqlite`. Config is loaded once
+First run creates `~/.repocafe/config.json` and `~/.repocafe/db.pdb`. Config is loaded once
 when the app starts — restart after editing `config.json`. `scanRoot` (default `~/code`) is the
 directory scanned for repos.
 
@@ -55,14 +55,19 @@ electron/
                             deliberately, unlike everything else here — see its own header comment)
   config.js                 ~/.repocafe/config.json load/defaults/merge
   ipc/index.js               Registers every ipcMain handler
-  ipc/repos.js                repos:list/scan/patch/runAction — mirrors the old repos+scan+config routes
+  ipc/repos.js                repos:list/scan/patch/runAction + namespaces/stacks/config reads
   ipc/sessions.js             session:getReplay/stop/restartStep/close + broadcasts session:status/line
-  lib/db.js                   SQLite (node:sqlite) schema, migrations, repo metadata + action overrides
+  lib/db.js                   pocket-db store — repo metadata + per-action step overrides
   lib/git-scanner.js          Repo discovery, git status/remotes/tags, per-path bucketing
   lib/actions.js              Resolves a repo's step list for test/build/deploy/start
   lib/session-manager.js      Spawns/streams/kills session processes (test/build/deploy/start)
   lib/cache.js                 In-memory TTL cache for the scan result
   lib/patch-validation.js      Shared PATCH-body validation used by ipc/repos.js
+
+test/
+  helpers/                    Temp REPOCAFE_HOME + real-git-repo fixtures
+  unit/                       One file per electron/lib module (node:test, no framework)
+  integration/                Scanner tests against real git repos — see test/README.md
 
 frontend/src/
   App.vue                     Sidebar nav, repo list, terminal panel host, session pill
@@ -87,19 +92,20 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
 ## Conventions worth knowing before editing
 
 - **No path encoding**: a repo's identity over IPC is just a plain string argument
-  (`ipcRenderer.invoke('repos:patch', repoPath, body)`) — no URL to encode it into, so there's no
-  base64url codec anywhere in this codebase anymore. If you see a reference to one in an older doc
-  or comment, it's stale — this concept was removed in the Electron migration.
+  (`ipcRenderer.invoke('repos:patch', repoPath, body)`) — there's no URL to encode it into, so no
+  path codec exists anywhere in this codebase. Nothing needs encoding or decoding on either side.
 - **Raw vs. resolved, twice over**: `repo.pathStacks` (raw override) vs. `repo.pathStatuses[].stack`
   (resolved); `repo.actionOverrides` (raw) vs. `repo.actions` (resolved step lists). Same pattern
   both times — the edit modal needs the raw form to show "not set, following the default" instead
   of just the default's value.
-- **JSON-in-TEXT columns**: `trackedPaths`, `uncheckedRemotes`, `pathStacks` are JSON arrays/objects
-  stored as SQLite TEXT, parsed defensively (`parseStringArray`/`parseStringMap` in `db.js`) with a
-  safe fallback rather than throwing on unexpected shapes.
-- **Additive-only migrations**: every schema change so far is `ALTER TABLE ADD COLUMN`, guarded by
-  a `PRAGMA table_info` check in `getDb()`. Follow that pattern; don't introduce a migration
-  framework for this.
+- **Documents, read defensively**: `trackedPaths`, `uncheckedRemotes` and `pathStacks` are stored
+  as real arrays/objects, and read back through `readStringArray`/`readStringMap` in `db.js`,
+  which fall back to a safe default on an unexpected shape instead of throwing mid-scan. The
+  store's `_id` stops at `db.js` — `toRepoRow()` lists every field the rest of the app sees.
+- **No schema, no migrations**: a new field is just a field. Give it a default in `toRepoRow()`
+  and older documents keep working; don't add a migration framework for this.
+- **The store is an append-only log**: writes append, opening replays. That's why `main.js`
+  compacts at startup, and why a per-scan write per repo is fine but a per-second one wouldn't be.
 - **Recompute, don't wait for rescan**: any mutation (patch, a finished session, push/fetch) calls
   `recomputeRepoStatus()` and patches the single affected repo into the cache
   (`patchCachedRepo`), so the UI updates immediately rather than waiting for the next full scan or
@@ -107,26 +113,40 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
 - **Sessions are main-process-owned**: closing/reloading the window doesn't stop anything running —
   only quitting the app does (see `electron/main.js`'s `before-quit` handler). Only one session can
   run at a time, globally, across every repo — not per-repo. See `docs/actions.md` for why.
+- **The renderer is locked down deliberately**: `hardenContents()` in `electron/main.js` denies
+  `window.open`, off-page navigation and `<webview>`, every browser permission request is denied,
+  and `frontend/index.html` carries a `default-src 'none'` CSP. None of it is load-bearing for a
+  feature, so it looks removable — it isn't. Both spots have comments explaining what they buy;
+  if you add a real external link to the UI, route it through `shell.openExternal` from the main
+  process rather than loosening the handler. `SECURITY.md` is the user-facing version of this.
+- **Tests are framework-free**: `npm test` runs Node's built-in runner over `test/**/*.test.js`;
+  there is no Jest/Vitest/mocha here and adding one needs a good reason. Nothing mocks git or
+  the database — the fixtures build real repos and a real temp store. Anything that imports
+  `electron/config.js` or `electron/lib/db.js` must call `createTempHome()` *first* and then
+  `await import(...)` those modules, or it will read the developer's actual `~/.repocafe`. Full
+  conventions in `test/README.md`.
 - **ESM throughout, except preload**: the top-level `package.json` is `"type": "module"`, so
   everything under `electron/` uses `import`/`export`. `electron/preload.cjs` is the one deliberate
   exception (`.cjs`, `require()`) — see its header comment for why.
 
 ## Known stale/dead code
 
-None currently known. The pre-Electron dead files (`useConfig.js`, `ActionButton.vue`) and the
-entire old Fastify `server/` directory were removed as part of the Electron migration.
+None currently known.
 
 ## Status
 
 Actions/sessions (push, fetch, test, build, deploy, start) and the terminal panel are fully
-implemented — see `docs/actions.md`'s status line. The app has been fully migrated from a
-Fastify HTTP server + separate frontend dev process to a single Electron app communicating over
-IPC only (no server, no CORS/network attack surface). Packaging is done: `electron-builder` is
+implemented — see `docs/actions.md`'s status line. Packaging is done: `electron-builder` is
 configured (the `"build"` key in `package.json`, icon assets in `build/`) and produces a real,
 verified `.app`/`.zip` for macOS arm64 (`npm run dist:mac`), plus configured-but-less-tested `.exe`
 (`dist:win`) and AppImage (`dist:linux`) targets — see the README's "Packaging" section. The `.dmg`
 target specifically needs to build on an actual macOS host (it shells out to `sips`); everything
 else is cross-platform.
+
+Tests cover `patch-validation`, `cache`, `actions`, `db` and the scanner (`npm run test:coverage`
+for the current numbers); `session-manager` and the IPC handlers are the notable gaps, listed in
+`test/README.md`. CI (`.github/workflows/ci.yml`) runs tests + a frontend build on every push;
+`.github/workflows/release.yml` builds and attaches the three platform installers on a `v*` tag.
 
 Not implemented / explicitly out of scope for v1: stdin into a running session process, dependency
 ordering between `start` steps, health checks/readiness probes, persisted history of closed

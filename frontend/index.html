@@ -2,12 +2,32 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      Content Security Policy. The pair to electron/main.js's hardenContents(): that one stops the
+      renderer from navigating or spawning windows, this one stops it from loading or executing
+      anything that didn't ship inside the app.
+
+      `default-src 'none'` is the important line — everything is denied, and each directive below
+      opens exactly one hole. Note what isn't there: no remote origin of any kind, so the app
+      can't fetch a script, a font or an image off the network even if something in the dependency
+      tree tries to. That's the same promise the README makes ("no data leaves your machine"),
+      enforced by the browser engine rather than by convention.
+
+      Two entries need explaining:
+        * style-src 'unsafe-inline' — Vue writes `:style` bindings as style attributes (the
+          terminal panel's width, the content offset), and those count as inline styles. Vite's
+          dev server also injects <style> tags for HMR. It's the one concession here, and the
+          thing it would let an attacker do (restyle the UI) is bounded by script-src staying
+          strict.
+        * connect-src ws://localhost:* — Vite's HMR socket in dev. In a packaged build nothing
+          connects anywhere; the app talks to the main process over IPC, which CSP doesn't govern.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' ws://localhost:*; base-uri 'none'; form-action 'none'"
+    />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/icone.svg" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Public+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
     <title>RepoCafé</title>
   </head>
   <body>

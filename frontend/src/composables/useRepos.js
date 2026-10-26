@@ -1,9 +1,8 @@
 import { ref, computed } from 'vue';
 
 // Renderer-side state, talking to the main process over IPC (window.repocafe, exposed by
-// electron/preload.cjs) instead of fetch() against a server — see docs/architecture.md's
-// Electron migration notes. No more encodeRepoPath: a repo path is just a plain IPC argument now,
-// not a URL segment that needs to survive as one.
+// electron/preload.cjs) — see docs/architecture.md. A repo path travels as a plain IPC argument,
+// not a URL segment, so nothing here has to encode one.
 const repos = ref([]);
 const loading = ref(false);
 const scanning = ref(false);

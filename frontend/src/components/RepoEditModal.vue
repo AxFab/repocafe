@@ -103,8 +103,9 @@ const railHasOverride = computed(() =>
   Object.fromEntries(ACTION_KEYS.map((key) => [key, draft.actionOverrides[key].length > 0]))
 );
 
-// Mirrors the server's normalization (routes/repos.js normalizeSubpath) so the list looks right
-// before Save — the server is still the authority and re-validates/rejects '..' traversal etc.
+// Mirrors the main process's normalization (normalizeSubpath in electron/lib/patch-validation.js)
+// so the list looks right before Save — the main process is still the authority and
+// re-validates/rejects '..' traversal etc.
 function normalizeSubpath(input) {
   const trimmed = input.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   if (trimmed === '') return '/';
@@ -137,17 +138,34 @@ function save() {
     namespace: draft.namespace.trim() || 'default',
     priority: draft.priority,
     notes: draft.notes,
-    trackedPaths: draft.trackedPaths,
-    pathStacks: { ...draft.pathStacks }, // server treats '' as "clear override" per path
+    // Every field below must end up as a PLAIN object/array/string with no Vue reactive Proxy
+    // anywhere inside it. `draft` is a Vue reactive() object, so anything read off it — arrays,
+    // nested objects, and any object nested inside THOSE — comes back Proxy-wrapped, recursively,
+    // no matter what was originally assigned there. Electron's contextBridge/IPC sends this whole
+    // payload to the main process via the structured clone algorithm, which cannot clone a Proxy
+    // at all: it throws "An object could not be cloned." (not a validation error, and not
+    // specific to which field it was), the IPC call rejects, and since nothing here awaits or
+    // catches that rejection the modal already closed as if the save succeeded. Primitives
+    // (namespace/priority/notes) are naturally exempt — Vue never wraps primitive values — but
+    // every array/object below needs an explicit deep-enough copy, not just a shallow one: a
+    // one-level `.filter()`/`.map()`/spread only rebuilds the outer array or object shell, and
+    // still hands back the same Proxy-wrapped elements/values it contained.
+    trackedPaths: [...draft.trackedPaths], // array of plain strings — one level is enough
+    pathStacks: { ...draft.pathStacks }, // object of plain strings — one level is enough
     uncheckedRemotes: Object.entries(draft.remoteChecks)
       .filter(([, checked]) => !checked)
-      .map(([name]) => name),
+      .map(([name]) => name), // Object.entries keys are always plain strings
     actionOverrides: Object.fromEntries(
       ACTION_KEYS.map((key) => [
         key,
-        // Drop rows with no command rather than send something the server would reject — matches
-        // the silent-ignore pattern already used for an invalid tracked path above.
-        draft.actionOverrides[key].filter((s) => s.command.trim()),
+        // Each step is itself an object ({name, cwd, command}), so filtering the array isn't
+        // enough — every surviving step needs rebuilding into a plain object too, or the ones
+        // that pass the filter are still the reactive proxies draft.actionOverrides holds them
+        // as. Drop rows with no command rather than send something the server would reject —
+        // matches the silent-ignore pattern already used for an invalid tracked path above.
+        draft.actionOverrides[key]
+          .filter((s) => s.command.trim())
+          .map((s) => ({ name: s.name, cwd: s.cwd, command: s.command })),
       ])
     ),
   });

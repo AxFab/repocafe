@@ -112,10 +112,12 @@ export function registerRepoHandlers() {
     return { repo: { ...updated, ...cachePatch } };
   });
 
-  // repos:runAction — all six actions, same three shapes the old route had (see docs/actions.md):
+  // repos:runAction — all six actions, three response shapes (see docs/actions.md):
   //   push/fetch          — built-in, fan out over every checked remote, returns a finished result
   //   test/build/deploy/start — starts a session; the terminal panel/session:* channels (see
   //                          sessions.js) carry the actual output and completion from here on
+  //   { error }           — anything rejected before either of those happens (unknown repo or
+  //                          action, no steps configured, a session already running)
   ipcMain.handle('repos:runAction', async (event, repoPath, actionKey) => {
     const repoRow = getRepoRow(repoPath);
     if (!repoRow) return { error: 'Unknown repo. Run repos:scan first.' };

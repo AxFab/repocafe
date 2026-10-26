@@ -9,9 +9,9 @@ shape the frontend depends on.
 
 RepoCafé is a single Electron process — no HTTP server, no fetch, no CORS surface at all. The
 renderer (the Vue app) talks to the main process exclusively over IPC, through the fixed set of
-methods `electron/preload.cjs` exposes on `window.repocafe` via `contextBridge`. This replaced an
-earlier Fastify HTTP server design; see `CLAUDE.md`'s status line and this doc's git history if you
-need the old shape for context, but everything below describes the current, IPC-only flow.
+methods `electron/preload.cjs` exposes on `window.repocafe` via `contextBridge`. That preload
+surface is the complete list of what the UI can ask for; anything not on it is unreachable from
+the renderer.
 
 1. `electron/main.js` boots the app, creates the `BrowserWindow` (`contextIsolation: true`,
    `nodeIntegration: false`, `sandbox: true`), and calls `registerIpcHandlers()`
@@ -36,8 +36,8 @@ need the old shape for context, but everything below describes the current, IPC-
    the cache (`patchCachedRepo`) and into its return value, so the UI is current immediately.
 
 Session output (`test`/`build`/`deploy`/`start`) is pushed to the renderer as IPC events
-(`session:status`, `session:line`), not pulled — see `docs/actions.md`'s Transport section for why
-this is a genuine simplification over the SSE stream it replaced, not just a transport swap.
+(`session:status`, `session:line`), not pulled — see `docs/actions.md`'s Transport section for the
+consequences (no reconnect logic, no polling, replay handled in one place).
 
 ## Tracked paths, per-path status, and the stack model
 
@@ -85,47 +85,56 @@ anything path-scoped, which is a bigger assumption than v1 makes.
 
 ## Persistence (`electron/lib/db.js`)
 
-SQLite (Node's built-in `node:sqlite` — `DatabaseSync`, WAL mode) at `~/.repocafe/db.sqlite`, two
-tables. `node:sqlite` was chosen deliberately over a native-addon driver like `better-sqlite3`:
-Electron bundles its own bundled Node/V8, and a native addon needs rebuilding against that exact
-ABI, which is at best an extra packaging step and at worst blocked entirely in a given build
-environment. `node:sqlite` ships inside whatever Node runtime is running (including Electron's),
-so there's nothing to rebuild, ever. Its API is close enough to `better-sqlite3` that nothing else
-in this file's design changed: `.prepare(sql).all/get/run(params)`, bare-key named parameters
-matching SQL's `@param` syntax, `PRAGMA table_info(...)` via `.prepare().all()`, and
-`ON CONFLICT ... DO UPDATE SET x = excluded.x` all behave identically.
+[`@axfab/pocket-db`](https://www.npmjs.com/package/@axfab/pocket-db) — an embedded document store,
+one file, at `~/.repocafe/db.pdb`. It was chosen over a native-addon database (`better-sqlite3` and
+friends) for the reason that shapes most of this project: Electron bundles its own Node/V8, a
+native addon has to be rebuilt against that exact ABI, and that's at best an extra packaging step
+and at worst blocked outright in a given build environment. pocket-db is plain JavaScript with no
+build step, and its API is synchronous, so nothing above `db.js` has to be async to use it.
 
-- **`repos`** — one row per repo path (the primary key is the absolute path itself). Holds
-  `priority`, `notes`, `namespace`, and three JSON-in-TEXT columns: `trackedPaths` (array of
-  strings), `uncheckedRemotes` (array of strings), `pathStacks` (object, path -> stack label).
-  `parseStringArray`/`parseStringMap` parse these defensively, falling back to a safe default
-  (`['/']`, `[]`, `{}`) on anything that doesn't parse as the expected shape — a corrupt or
-  hand-edited column never crashes a scan.
-- **`repo_actions_override`** — `(repoPath, actionKey)` primary key, `customCommand` TEXT holding a
-  JSON array of `{ name, cwd, command }` steps. `getActionOverride()` treats a value that doesn't
-  parse as a JSON array as a legacy plain shell-string (from before the step-list model existed)
-  and wraps it into a single step, rather than requiring a migration for a shape nothing is known
-  to have actually written.
+- **`repos`** — one document per repository, with a unique index on `path` (the absolute path is
+  the identity; the store's own `_id` never leaves this file). Holds `relativePath`, `name`,
+  `priority`, `notes`, `namespace`, `trackedPaths` (array), `uncheckedRemotes` (array),
+  `pathStacks` (object, path -> stack label), `lastSeen`/`createdAt` (epoch seconds), and
+  `actionOverrides`.
+- **`actionOverrides`** is nested inside the repo's own document — `{ test: [...], build: [...] }`,
+  each an array of `{ name, cwd, command }` steps. It's one-to-one with a repo and always read
+  with it, so nesting keeps a repo's whole state in one atomic write. An action whose key is
+  absent has no override; an empty array means the user explicitly cleared one, and the two
+  resolve differently (see `docs/actions.md`). Anything stored that isn't an array reads as
+  "not set" rather than reaching the session engine.
 
-Schema changes so far have all been additive: `getDb()` checks `PRAGMA table_info(repos)` and runs
-an `ALTER TABLE ADD COLUMN` for anything missing, in order (`namespace` → `stack` → `trackedPaths`
-→ `uncheckedRemotes` → `pathStacks`). The `pathStacks` migration also folds any legacy top-level
-`stack` value into `pathStacks['/']` so it isn't silently dropped. Follow this same pattern for any
-future column: additive `ALTER TABLE`, guarded by a column-existence check, with an explicit
-one-time migration step for any data that needs to move.
+Reads go through `toRepoRow()`, which lists every field explicitly and repairs surprises:
+`readStringArray`/`readStringMap` fall back to `['/']`, `[]` and `{}` for a field whose shape is
+wrong, so a hand-edited or half-written document degrades instead of crashing a scan.
+
+**The store is an append-only log.** Every write appends, and opening replays the log to rebuild
+state — so the file grows with use, and so does the time to open it. Each scan refreshes
+`lastSeen` on every repo, which makes that growth steady rather than occasional: measured on 200
+repos, 30 scans grow the file to 2.1 MB and the open to ~28 ms. `compactDb()` reclaims the dead
+records in one pass (~28 ms, back down to 68 KB, open back to ~1 ms) and the app calls it once at
+startup — see the comment in `electron/main.js` for why that helps the *next* launch rather than
+the current one.
+
+There are no schema migrations. Documents gain fields as the app does, `toRepoRow()` supplies a
+default for anything a stored document doesn't have yet, and nothing is rewritten on upgrade.
 
 ## No path encoding
 
 A repo's identity is just its absolute filesystem path, passed as a plain IPC argument (e.g.
 `ipcRenderer.invoke('repos:patch', repoPath, body)`). There's no URL to fit it into, so there's
-nothing to encode — this codebase used to base64url-encode paths for the old HTTP API's URL
-segments (`server/lib/path-codec.js` / `frontend/src/lib/pathCodec.js`, two hand-synced copies);
-both were deleted in the Electron migration and the concept no longer exists anywhere here.
+nothing to encode: no path codec exists on either side, and a path with spaces, accents or a `#`
+in it needs no special handling anywhere.
 
 ## Config file (`~/.repocafe/config.json`)
 
 Created on first run with defaults (`electron/config.js`). Reloaded once when the app starts, not
 watched — restart the app after editing it.
+
+The directory holding it (config + `db.pdb`) is `~/.repocafe` unless `REPOCAFE_HOME` says
+otherwise. That override is what lets the test suite run against a throwaway database instead of
+the developer's own (`test/helpers/tmp-home.js`); `electron/config.js` reads it once at import
+time, which is why tests have to set it before importing anything that pulls in `config.js`.
 
 | Key | Meaning |
 |---|---|
@@ -141,6 +150,4 @@ other stack's default.
 
 ## Known dead code
 
-None currently known. The two previously-dead frontend files (`useConfig.js`, `ActionButton.vue`)
-were removed as part of the Electron migration, along with the entire old Fastify `server/`
-directory they were adjacent to.
+None currently known.

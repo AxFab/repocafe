@@ -4,13 +4,10 @@ import { ref } from 'vue';
 // concurrency rule), so this mirrors that directly instead of pretending each component has its
 // own. `current` is the full replay-shaped session (steps carry `.lines`), or null when idle.
 //
-// Talks to the main process over IPC (window.repocafe, exposed by electron/preload.cjs) instead
-// of fetch()/EventSource — see docs/architecture.md's Electron migration notes. This is a real
-// simplification, not just a transport swap: SSE needed explicit reconnect-detection (a dropped
-// connection had to notice it reconnected and re-fetch a replay to catch up on what it missed —
-// see this file's git history for the bug that was). IPC listeners don't drop and reconnect the
-// way a network connection does; the only remaining case is a full renderer reload, which just
-// re-runs connect() from scratch — already handled below, no separate reconnect path needed.
+// Talks to the main process over IPC (window.repocafe, exposed by electron/preload.cjs) — see
+// docs/architecture.md. There's no reconnect path on purpose: IPC listeners don't drop and
+// reconnect the way a network connection does; the only case is a full renderer reload, which
+// just re-runs connect() from scratch — already handled below.
 const current = ref(null);
 const panelOpen = ref(false);
 const lastError = ref(''); // e.g. a conflict message, shown briefly near the trigger button
@@ -21,7 +18,7 @@ const lastError = ref(''); // e.g. a conflict message, shown briefly near the tr
 const panelWidth = ref(440);
 
 let connected = false;
-// Mirrors config.terminal.ringBufferLines (see server/lib/session-manager.js) — the main process
+// Mirrors config.terminal.ringBufferLines (see electron/lib/session-manager.js) — the main process
 // caps its own buffer at this, but a renderer that's been streaming the whole time never gets a
 // fresh capped array from the main process, only individual 'line' events, so it has to enforce
 // the same cap itself or a long-lived `start` session (the exact case this exists for — it never

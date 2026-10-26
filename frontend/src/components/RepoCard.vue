@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import ActionsMenu from './ActionsMenu.vue';
+import Icon from './Icon.vue';
 import RepoEditModal from './RepoEditModal.vue';
 import { useRepos } from '../composables/useRepos.js';
 import { relativeTime, daysSince } from '../lib/relativeTime.js';
@@ -9,13 +10,13 @@ const props = defineProps({
   repo: { type: Object, required: true },
 });
 
-const { updateRepo, namespaces, stacks } = useRepos();
+const { updateRepo, namespaces, stacks, error } = useRepos();
 const editOpen = ref(false);
 
 const isStale = computed(() => daysSince(props.repo.lastCommitDate) > 60);
 
 // One stack per tracked path — the card header shows the distinct set (manual overrides win
-// over auto-detection per path, see server/lib/git-scanner.js#computePathStatuses).
+// over auto-detection per path, see electron/lib/git-scanner.js#computePathStatuses).
 const stackSummary = computed(() => {
   const distinct = [
     ...new Set(
@@ -30,7 +31,7 @@ const stackSummary = computed(() => {
     : 'unknown';
 });
 
-// Repo-level "how far past the last release" hint (server/lib/git-scanner.js#computeLastTag) —
+// Repo-level "how far past the last release" hint (electron/lib/git-scanner.js#computeLastTag) —
 // nearest reachable tag from HEAD plus commits since. A repo with no tags at all is common, so
 // that's not an error state, just rendered in an even quieter tone (see .no-tag below) rather
 // than hidden outright — hiding it would make it look like the feature only sometimes works.
@@ -80,7 +81,17 @@ function dotDescription(dot) {
 }
 
 async function onSaveEdit(patch) {
-  await updateRepo(props.repo.path, patch);
+  // updateRepo() throws on any failure (validation error, IPC error, a clone failure like the
+  // one trackedPaths used to hit — see RepoEditModal.vue's save()). The modal itself already
+  // closed by the time this runs (it doesn't wait for the save to finish), so on failure the only
+  // way the user finds out anything went wrong is this banner — silently swallowing it here would
+  // make a real save failure look exactly like success, which is exactly what made the
+  // trackedPaths bug hard to notice in the first place.
+  try {
+    await updateRepo(props.repo.path, patch);
+  } catch (err) {
+    error.value = `Couldn't save changes to ${props.repo.name}: ${err.message}`;
+  }
 }
 </script>
 
@@ -89,10 +100,19 @@ async function onSaveEdit(patch) {
     <span class="repo-main">
       <span class="repo-title">
         <span class="repo-name">{{ repo.name }}</span>
-        <span class="repo-meta"
-          >{{ repo.branch || 'no branch' }} · {{ stackSummary }} ·
-          <span class="tag-bit" :class="{ 'no-tag': !repo.lastTag }">{{ tagText }}</span></span
-        >
+        <span class="repo-meta">
+          <span class="meta-item">
+            <Icon name="branch" class="meta-icon" />{{ repo.branch || 'no branch' }}
+          </span>
+          <span class="meta-sep">·</span>
+          <span class="meta-item">
+            <Icon name="stack" class="meta-icon" />{{ stackSummary }}
+          </span>
+          <span class="meta-sep">·</span>
+          <span class="meta-item tag-bit" :class="{ 'no-tag': !repo.lastTag }">
+            <Icon name="tag" class="meta-icon" />{{ tagText }}
+          </span>
+        </span>
         <span class="status-badge" :class="statusBadge.tone">{{ statusBadge.label }}</span>
         <button class="repo-namespace" @click="editOpen = true" title="Edit project">
           {{ repo.namespace || 'default' }}
@@ -118,7 +138,7 @@ async function onSaveEdit(patch) {
     </span>
 
     <span class="repo-controls">
-      <button class="edit-btn" @click="editOpen = true" title="Edit project">📝</button>
+      <button class="edit-btn" @click="editOpen = true" title="Edit project"><Icon name="edit" /></button>
     </span>
 
     <span class="repo-actions">
@@ -165,8 +185,28 @@ async function onSaveEdit(patch) {
 }
 
 .repo-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font: 400 12px var(--font-sans);
   color: var(--muted);
+}
+
+.meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.meta-icon {
+  font-size: 11px;
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+.meta-sep {
+  color: var(--border);
 }
 
 .tag-bit.no-tag {
@@ -276,11 +316,20 @@ async function onSaveEdit(patch) {
 }
 
 .edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--border);
   background: transparent;
   border-radius: 6px;
   padding: 5px 8px;
+  font-size: 15px;
+  color: var(--muted);
   cursor: pointer;
+}
+
+.edit-btn:hover {
+  color: var(--ink);
 }
 
 .repo-actions {

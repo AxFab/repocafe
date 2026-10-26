@@ -22,7 +22,9 @@ What I won't tolerate:
 - Hostility, condescension, or dismissiveness toward other contributors
 - Behavior that makes this space uncomfortable for others or for me
 
-I reserve the right to remove any member whose behavior is inappropriate or disruptive — to the community or to me personally. There's no appeals process for that.
+When someone's behavior becomes a problem, I'd rather handle it in proportion than by reflex: a word in private first, a warning if it continues, and a block — temporary, then permanent — if it keeps going or was serious to begin with. I'll always say which step I'm taking and why, and if you think I've read a situation wrong, tell me and I'll reconsider. The full version, including how to report something and what to expect, is in [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+
+That includes problems with *my* behavior. Say it in the thread or write to me — I'd rather be told than lose a contributor quietly.
 
 ---
 
@@ -37,7 +39,13 @@ All forms of contribution are welcome:
 - **Translations** — If you want to make the project accessible to more people.
 - **Code** — Of course.
 
-A note on **reviews and corrections**: I prefer that feedback on PRs comes from people who have already contributed actively to the project. I want to avoid people who show up only to critique, or who try to take ownership of someone else's effort. If you're new here, start by contributing before reviewing.
+A note on **reviews and corrections**: review comments are welcome from anyone, including on your first day here — reading someone else's pull request carefully is a real contribution, and often a better first one than code. What I care about is how it's done, not how long you've been around:
+
+- Be concrete. "This would break on an empty `trackedPaths`" is useful; "this feels wrong" isn't yet.
+- Review the change that was proposed, not the one you'd have written. If you'd have taken a different approach entirely, say so as a suggestion and let the author decide — or open your own PR.
+- It's someone's work. Don't rewrite their branch, close their PR to replace it with yours, or take over the thread.
+
+The final call on merging is mine, and I'll say why when the answer is no.
 
 ---
 
@@ -144,6 +152,23 @@ For contributors, I'll ask for:
 - A **real email address** (personal or professional) — this is how I'll reach you if needed and how attribution is tracked
 
 You can use an alias in your git commits. But when it comes to the community and the changelog, I want real people behind the names.
+
+---
+
+## Licensing of contributions
+
+The project is under the [Apache License 2.0](LICENSE). There's no CLA to sign and no copyright
+assignment: by opening a pull request you contribute your work under that same license, which is
+what section 5 of the license says by default. You keep the copyright on what you wrote.
+
+Two practical consequences:
+
+- Don't paste in code you didn't write unless its license allows it and you say where it came from.
+  Apache-2.0-, MIT-, BSD- and ISC-licensed snippets are fine with attribution; GPL code is not
+  compatible with this project.
+- If you add a third-party dependency or bundle a file (a font, an icon set, a vendored script),
+  say so in the PR — anything with attribution requirements needs an entry in [`NOTICE`](NOTICE),
+  and its license text has to ship with it.
 
 ---
 

@@ -1,134 +1,129 @@
-// SQLite persistence for per-repo metadata (priority, notes) and per-repo action command
-// overrides.
+// Local persistence for per-repo metadata: priority, notes, namespace, tracked paths, per-path
+// stack overrides, unchecked remotes, and the per-action step lists you define in the edit modal.
 //
-// Uses Node's built-in `node:sqlite` (DatabaseSync) rather than better-sqlite3 — deliberately:
-// better-sqlite3 is a native addon that needs rebuilding against whatever runtime embeds it
-// (Electron's bundled Node has a different ABI than plain Node), which is exactly the kind of
-// packaging friction the Electron migration is trying to get rid of (see docs/architecture.md).
-// node:sqlite ships as part of the Node/Electron runtime itself — nothing to rebuild, ever, on
-// any platform. It's still an experimental Node API (hence the warning it prints on first use),
-// but its synchronous API is close enough to better-sqlite3's that this file barely changed:
-// same `.prepare(sql).all(params)/.get(params)/.run(params)` shape, same bare-key named-parameter
-// binding (`@path` in SQL matches a plain `{ path: ... }` object, no `@` needed in the key). The
-// one real difference is no `.pragma()` convenience method — `db.exec('PRAGMA ...')` instead.
-import { DatabaseSync } from 'node:sqlite';
+// Backed by @axfab/pocket-db — an embedded, single-file document store, pure JavaScript, no
+// native addon. That last part is the requirement everything else follows from: a native database
+// binding has to be rebuilt against Electron's own Node ABI on every platform and every Electron
+// bump, which is exactly the packaging friction this app is built to avoid. pocket-db needs no
+// build step at all, and its API is synchronous, so nothing above this file has to become async
+// to use it.
+//
+// The store is a log: every write is an append, and reopening replays the log to rebuild state.
+// Dead records from updates pile up until something reclaims them — `compactDb()` does that, and
+// the app calls it once at startup (see electron/main.js).
+//
+// Everything here stays local to this machine. Nothing in this file is written into a scanned
+// repository — see SECURITY.md for why that boundary matters.
+import { pocketDb } from '@axfab/pocket-db';
 import { DB_PATH } from '../config.js';
+
+// One document per repository, keyed by its absolute path. The action overrides live inside the
+// repo's own document (`actionOverrides: { test: [...], build: [...] }`) rather than in a second
+// collection: they're one-to-one with a repo, always read together with it, and nesting them
+// means a repo's whole state changes in a single append instead of two.
+const REPOS = 'repos';
 
 let db;
 
 export function getDb() {
   if (db) return db;
 
-  db = new DatabaseSync(DB_PATH);
-  db.exec('PRAGMA journal_mode = WAL');
+  // Default durability ('relaxed', no fsync per write) is the right trade here: a scan touches
+  // every repo's row to refresh `lastSeen`, so hundreds of writes happen in a burst, and the
+  // worst case of an OS crash at the wrong moment is re-scanning to rebuild what was lost.
+  db = pocketDb(DB_PATH);
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS repos (
-      path TEXT PRIMARY KEY,
-      relativePath TEXT NOT NULL,
-      name TEXT NOT NULL,
-      priority TEXT DEFAULT 'medium',
-      notes TEXT,
-      namespace TEXT DEFAULT 'default',
-      stack TEXT,
-      trackedPaths TEXT DEFAULT '["/"]',
-      uncheckedRemotes TEXT DEFAULT '[]',
-      pathStacks TEXT DEFAULT '{}',
-      lastSeen INTEGER,
-      createdAt INTEGER DEFAULT (unixepoch())
-    );
-
-    CREATE TABLE IF NOT EXISTS repo_actions_override (
-      repoPath TEXT,
-      actionKey TEXT,
-      customCommand TEXT,
-      PRIMARY KEY (repoPath, actionKey)
-    );
-  `);
-
-  // Migrations for DBs created before these columns existed.
-  const repoCols = db.prepare('PRAGMA table_info(repos)').all().map((c) => c.name);
-  if (!repoCols.includes('namespace')) {
-    db.exec("ALTER TABLE repos ADD COLUMN namespace TEXT DEFAULT 'default'");
-  }
-  if (!repoCols.includes('stack')) {
-    db.exec('ALTER TABLE repos ADD COLUMN stack TEXT');
-  }
-  if (!repoCols.includes('trackedPaths')) {
-    db.exec(`ALTER TABLE repos ADD COLUMN trackedPaths TEXT DEFAULT '["/"]'`);
-  }
-  if (!repoCols.includes('uncheckedRemotes')) {
-    db.exec(`ALTER TABLE repos ADD COLUMN uncheckedRemotes TEXT DEFAULT '[]'`);
-  }
-  if (!repoCols.includes('pathStacks')) {
-    db.exec(`ALTER TABLE repos ADD COLUMN pathStacks TEXT DEFAULT '{}'`);
-    // Stack used to be a single repo-level override — fold any previously-set value into the
-    // '/' path entry so it isn't silently lost by this migration.
-    const legacyStacks = db
-      .prepare(`SELECT path, stack FROM repos WHERE stack IS NOT NULL AND stack != ''`)
-      .all();
-    const migrate = db.prepare('UPDATE repos SET pathStacks = @pathStacks WHERE path = @path');
-    for (const row of legacyStacks) {
-      migrate.run({ path: row.path, pathStacks: JSON.stringify({ '/': row.stack }) });
-    }
+  const repos = db.collection(REPOS);
+  // Every read but the full listing looks a repo up by path, and a path is unique by definition.
+  if (!repos.getIndexes().some((index) => index.name === 'path')) {
+    repos.createIndex('path', { type: 'string', unique: true });
   }
 
   return db;
 }
 
-/** Parses a JSON-array-of-strings column, falling back to `fallback` for anything unreadable. */
-function parseStringArray(raw, fallback) {
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.every((p) => typeof p === 'string')) return parsed;
-  } catch {
-    // fall through
+function reposCollection() {
+  return getDb().collection(REPOS);
+}
+
+/** Reclaims the space left behind by updated and deleted records. Cheap at this scale — the
+ *  store holds one small document per repository — and called once at startup rather than on a
+ *  timer, so it never runs while the UI is waiting on something. */
+export function compactDb() {
+  getDb().compact();
+}
+
+/** Closes the underlying file. Called on quit; safe to call when nothing was ever opened. */
+export function closeDb() {
+  if (!db) return;
+  db.close();
+  db = undefined;
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** Reads a stored array-of-strings field, falling back for anything that isn't one. Documents on
+ *  disk can predate a field, or have been hand-edited — a surprising shape should degrade to the
+ *  default, never throw in the middle of a scan. */
+function readStringArray(value, fallback) {
+  if (Array.isArray(value) && value.every((entry) => typeof entry === 'string')) return value;
+  return fallback;
+}
+
+/** Same, for an object-of-strings field (tracked path -> stack label). */
+function readStringMap(value, fallback) {
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'string')
+  ) {
+    return value;
   }
   return fallback;
 }
 
-/** Parses a JSON object-of-strings column (path -> stack label), falling back to `fallback`. */
-function parseStringMap(raw, fallback) {
-  try {
-    const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      Object.values(parsed).every((v) => typeof v === 'string')
-    ) {
-      return parsed;
-    }
-  } catch {
-    // fall through
-  }
-  return fallback;
-}
+const readTrackedPaths = (value) => readStringArray(value, ['/']);
+const readUncheckedRemotes = (value) => readStringArray(value, []);
+const readPathStacks = (value) => readStringMap(value, {});
 
-const parseTrackedPaths = (raw) => parseStringArray(raw, ['/']);
-const parseUncheckedRemotes = (raw) => parseStringArray(raw, []);
-const parsePathStacks = (raw) => parseStringMap(raw, {});
+/** The shape the rest of the app sees. Deliberately explicit rather than spreading the stored
+ *  document: the store's own `_id` is an implementation detail that has no business travelling
+ *  over IPC into the renderer, and listing the fields here means a typo in a write can't
+ *  silently invent a new one. */
+function toRepoRow(doc) {
+  if (!doc) return undefined;
+  return {
+    path: doc.path,
+    relativePath: doc.relativePath,
+    name: doc.name,
+    priority: doc.priority ?? 'medium',
+    notes: doc.notes ?? null,
+    namespace: doc.namespace ?? 'default',
+    trackedPaths: readTrackedPaths(doc.trackedPaths),
+    uncheckedRemotes: readUncheckedRemotes(doc.uncheckedRemotes),
+    pathStacks: readPathStacks(doc.pathStacks),
+    lastSeen: doc.lastSeen ?? null,
+    createdAt: doc.createdAt ?? null,
+  };
+}
 
 /** Returns a Map of path -> { priority, notes, namespace, trackedPaths, uncheckedRemotes,
  *  pathStacks } for every known repo. `pathStacks` maps a tracked path (e.g. '/', '/frontend')
  *  to the user's manual stack override for that path — an empty/missing entry means "keep
  *  auto-detecting". */
 export function getAllRepoMeta() {
-  const rows = getDb()
-    .prepare(
-      'SELECT path, priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks FROM repos'
-    )
-    .all();
+  const rows = reposCollection().find().toArray();
   return new Map(
-    rows.map((r) => [
-      r.path,
+    rows.map((doc) => [
+      doc.path,
       {
-        priority: r.priority,
-        notes: r.notes,
-        namespace: r.namespace,
-        trackedPaths: parseTrackedPaths(r.trackedPaths),
-        uncheckedRemotes: parseUncheckedRemotes(r.uncheckedRemotes),
-        pathStacks: parsePathStacks(r.pathStacks),
+        priority: doc.priority ?? 'medium',
+        notes: doc.notes ?? null,
+        namespace: doc.namespace ?? 'default',
+        trackedPaths: readTrackedPaths(doc.trackedPaths),
+        uncheckedRemotes: readUncheckedRemotes(doc.uncheckedRemotes),
+        pathStacks: readPathStacks(doc.pathStacks),
       },
     ])
   );
@@ -136,125 +131,106 @@ export function getAllRepoMeta() {
 
 /** Every distinct namespace currently in use, always including 'default'. */
 export function getNamespaces() {
-  const rows = getDb()
-    .prepare(
-      "SELECT DISTINCT namespace FROM repos WHERE namespace IS NOT NULL AND namespace != ''"
-    )
-    .all();
-  const set = new Set(['default', ...rows.map((r) => r.namespace)]);
-  return [...set].sort((a, b) => a.localeCompare(b));
+  const used = reposCollection()
+    .distinct('namespace')
+    .filter((namespace) => typeof namespace === 'string' && namespace !== '');
+  return [...new Set(['default', ...used])].sort((a, b) => a.localeCompare(b));
 }
 
 /** Every distinct manually-set stack label currently in use, across every repo and every
  *  tracked path (for autocomplete). */
 export function getStacks() {
-  const rows = getDb().prepare('SELECT pathStacks FROM repos').all();
-  const set = new Set();
-  for (const row of rows) {
-    for (const label of Object.values(parsePathStacks(row.pathStacks))) {
-      if (label) set.add(label);
+  const labels = new Set();
+  for (const doc of reposCollection().find().toArray()) {
+    for (const label of Object.values(readPathStacks(doc.pathStacks))) {
+      if (label) labels.add(label);
     }
   }
-  return [...set].sort((a, b) => a.localeCompare(b));
+  return [...labels].sort((a, b) => a.localeCompare(b));
 }
 
 /** Inserts a repo the first time it's seen, or refreshes lastSeen if it already exists.
- *  Namespace is only set on first insert — a rescan never resets a repo's namespace. */
+ *  Namespace is only set on first insert — a rescan never resets a repo's namespace, and never
+ *  touches priority, notes or any of the path settings either. */
 export function touchRepo({ path: repoPath, relativePath, name }) {
-  getDb()
-    .prepare(
-      `INSERT INTO repos (path, relativePath, name, namespace, lastSeen)
-       VALUES (@path, @relativePath, @name, 'default', unixepoch())
-       ON CONFLICT(path) DO UPDATE SET
-         relativePath = excluded.relativePath,
-         name = excluded.name,
-         lastSeen = excluded.lastSeen`
-    )
-    .run({ path: repoPath, relativePath, name });
+  const repos = reposCollection();
+  const existing = repos.findOne({ path: repoPath });
+
+  if (existing) {
+    repos.updateOne(existing._id, {
+      $set: { relativePath, name, lastSeen: nowSeconds() },
+    });
+    return;
+  }
+
+  repos.insertOne({
+    path: repoPath,
+    relativePath,
+    name,
+    priority: 'medium',
+    notes: null,
+    namespace: 'default',
+    trackedPaths: ['/'],
+    uncheckedRemotes: [],
+    pathStacks: {},
+    actionOverrides: {},
+    lastSeen: nowSeconds(),
+    createdAt: nowSeconds(),
+  });
 }
 
 /** Updates priority, notes, namespace, trackedPaths, uncheckedRemotes, and/or pathStacks for a
- *  repo. Repo must already exist (via touchRepo). */
+ *  repo. Only the fields actually passed are written — `undefined` means "leave this alone", which
+ *  is the shape validateRepoPatch() produces. Repo must already exist (via touchRepo); updating
+ *  an unknown repo is a no-op rather than an insert, so a stale path from the UI can't create a
+ *  ghost row. */
 export function updateRepoMeta(
   repoPath,
   { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks } = {}
 ) {
-  const fields = [];
-  const params = { path: repoPath };
+  const repos = reposCollection();
+  const existing = repos.findOne({ path: repoPath });
+  if (!existing) return undefined;
 
-  if (priority !== undefined) {
-    fields.push('priority = @priority');
-    params.priority = priority;
-  }
-  if (notes !== undefined) {
-    fields.push('notes = @notes');
-    params.notes = notes;
-  }
-  if (namespace !== undefined) {
-    fields.push('namespace = @namespace');
-    params.namespace = namespace;
-  }
-  if (trackedPaths !== undefined) {
-    fields.push('trackedPaths = @trackedPaths');
-    params.trackedPaths = JSON.stringify(trackedPaths);
-  }
-  if (uncheckedRemotes !== undefined) {
-    fields.push('uncheckedRemotes = @uncheckedRemotes');
-    params.uncheckedRemotes = JSON.stringify(uncheckedRemotes);
-  }
-  if (pathStacks !== undefined) {
-    fields.push('pathStacks = @pathStacks');
-    params.pathStacks = JSON.stringify(pathStacks);
-  }
-  if (fields.length === 0) return getRepoRow(repoPath);
+  const fields = {};
+  if (priority !== undefined) fields.priority = priority;
+  if (notes !== undefined) fields.notes = notes;
+  if (namespace !== undefined) fields.namespace = namespace;
+  if (trackedPaths !== undefined) fields.trackedPaths = trackedPaths;
+  if (uncheckedRemotes !== undefined) fields.uncheckedRemotes = uncheckedRemotes;
+  if (pathStacks !== undefined) fields.pathStacks = pathStacks;
 
-  getDb()
-    .prepare(`UPDATE repos SET ${fields.join(', ')} WHERE path = @path`)
-    .run(params);
+  if (Object.keys(fields).length > 0) {
+    repos.updateOne(existing._id, { $set: fields });
+  }
 
   return getRepoRow(repoPath);
 }
 
 export function getRepoRow(repoPath) {
-  const row = getDb().prepare('SELECT * FROM repos WHERE path = ?').get(repoPath);
-  if (!row) return row;
-  return {
-    ...row,
-    trackedPaths: parseTrackedPaths(row.trackedPaths),
-    uncheckedRemotes: parseUncheckedRemotes(row.uncheckedRemotes),
-    pathStacks: parsePathStacks(row.pathStacks),
-  };
+  return toRepoRow(reposCollection().findOne({ path: repoPath }));
 }
 
 /** Returns a repo's manually-defined step list for one action — [{name, cwd, command}] — or
- *  undefined if none is set. `customCommand` predates the step-list model and held a single raw
- *  shell string; a value that doesn't parse as a JSON array is treated as one of those legacy
- *  strings and wrapped into a single step, rather than requiring a schema migration for a column
- *  that (as far as we know) nothing has ever actually written to yet. */
+ *  undefined if none is set. An empty array is a real answer ("the user cleared this override"),
+ *  distinct from undefined ("never set"), and the two resolve differently — see
+ *  electron/lib/actions.js. Anything stored that isn't an array reads as "not set" rather than
+ *  being handed to the session engine. */
 export function getActionOverride(repoPath, actionKey) {
-  const row = getDb()
-    .prepare(
-      'SELECT customCommand FROM repo_actions_override WHERE repoPath = ? AND actionKey = ?'
-    )
-    .get(repoPath, actionKey);
-  if (!row?.customCommand) return undefined;
-
-  try {
-    const parsed = JSON.parse(row.customCommand);
-    if (Array.isArray(parsed)) return parsed;
-  } catch {
-    // fall through — legacy plain-string command
-  }
-  return [{ name: actionKey, cwd: '/', command: row.customCommand }];
+  const doc = reposCollection().findOne({ path: repoPath });
+  const steps = doc?.actionOverrides?.[actionKey];
+  return Array.isArray(steps) ? steps : undefined;
 }
 
-/** Sets (or clears, with an empty array) a repo's manually-defined step list for one action. */
+/** Sets (or clears, with an empty array) a repo's manually-defined step list for one action.
+ *  The overrides live inside the repo's document, so this reads it, merges the one action's
+ *  entry, and writes the object back — an override for a repo that was never scanned has nowhere
+ *  to live and is ignored. */
 export function setActionOverride(repoPath, actionKey, steps) {
-  getDb()
-    .prepare(
-      `INSERT INTO repo_actions_override (repoPath, actionKey, customCommand)
-       VALUES (?, ?, ?)
-       ON CONFLICT(repoPath, actionKey) DO UPDATE SET customCommand = excluded.customCommand`
-    )
-    .run(repoPath, actionKey, JSON.stringify(steps));
+  const repos = reposCollection();
+  const existing = repos.findOne({ path: repoPath });
+  if (!existing) return;
+
+  const overrides = { ...(existing.actionOverrides ?? {}), [actionKey]: steps };
+  repos.updateOne(existing._id, { $set: { actionOverrides: overrides } });
 }

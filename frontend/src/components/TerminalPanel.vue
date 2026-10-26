@@ -405,4 +405,34 @@ watch(totalLines, async () => {
   word-break: break-word;
   color: #e4dcc9;
 }
+
+/* Dark-context scrollbars — same formula as the sidebar's in App.vue, reused here since the
+   terminal panel shares the same dark ink background. */
+.step-output::-webkit-scrollbar {
+  width: 8px;
+}
+.step-output::-webkit-scrollbar-track {
+  background: transparent;
+}
+.step-output::-webkit-scrollbar-thumb {
+  background: rgba(244, 240, 232, 0.16);
+  border-radius: 6px;
+}
+.step-output::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 240, 232, 0.32);
+}
+
+.step-tabs::-webkit-scrollbar {
+  height: 6px;
+}
+.step-tabs::-webkit-scrollbar-track {
+  background: transparent;
+}
+.step-tabs::-webkit-scrollbar-thumb {
+  background: rgba(244, 240, 232, 0.16);
+  border-radius: 6px;
+}
+.step-tabs::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 240, 232, 0.32);
+}
 </style>

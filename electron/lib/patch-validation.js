@@ -1,12 +1,11 @@
-// Shared validate-and-normalize logic for a repos:patch body, called from electron/ipc/repos.js.
-// Originally pulled out of the old Fastify route's inline validation so the (now-removed) HTTP
-// route and the Electron IPC handler couldn't drift from each other while both existed during the
-// migration; kept as its own module now because ~150 lines of validation logic doesn't belong
-// inline in the IPC handler either.
+// Validate-and-normalize logic for a repos:patch body, called from electron/ipc/repos.js.
+//
+// Its own module rather than inline in the IPC handler: it's the one place where anything the
+// renderer sends gets checked before it reaches the database, which makes it worth reading — and
+// testing — on its own (see test/unit/patch-validation.test.js).
 export const VALID_PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
-// Every action a repo can have its own step-list override for. 'start' is included even though
-// running it long predates this comment being accurate — kept for historical parity with the
-// original route's naming.
+// Every action a repo can have its own step-list override for. push/fetch are built-in and have
+// no user-provided command at all, so they're absent here by design.
 export const OVERRIDABLE_ACTIONS = ['test', 'build', 'deploy', 'start'];
 
 const MAX_NAMESPACE_LENGTH = 60;
@@ -41,7 +40,7 @@ function normalizeSubpath(input) {
 
 /**
  * Validates and normalizes a PATCH body. Returns `{ error: string }` on the first problem found
- * (same fail-fast order the original inline route logic used), or `{ patch }` where `patch` only
+ * (fail-fast — the earliest problem in the order below wins), or `{ patch }` where `patch` only
  * has the keys that were actually present in `body` (undefined means "don't touch this field") —
  * callers pass `patch` straight to `updateRepoMeta`/`setActionOverride`.
  */

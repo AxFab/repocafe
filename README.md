@@ -17,12 +17,13 @@ machine.
 
 ## Requirements
 
-- Node.js 22.5 or newer (needed for `node:sqlite`, used for local persistence)
+- Node.js 18 or newer to run it (22 or newer to develop on it — the test runner needs it)
 - `git` on your `PATH`
 
-No native module rebuild step, no C/C++ toolchain — persistence uses Node's built-in `node:sqlite`
-rather than a native addon, specifically so it works out of the box inside Electron's bundled
-runtime with nothing to compile.
+No native module rebuild step, no C/C++ toolchain, nothing to compile. Local persistence uses
+[`@axfab/pocket-db`](https://www.npmjs.com/package/@axfab/pocket-db), an embedded single-file
+document store written in plain JavaScript, rather than a native database addon that would have to
+be rebuilt against Electron's bundled runtime on every platform.
 
 ## Quickstart
 
@@ -42,7 +43,7 @@ cd frontend && npm run dev    # terminal 1 — http://localhost:5173
 npm run dev                   # terminal 2 — launches the Electron window
 ```
 
-On first run this creates `~/.repocafe/config.json` and `~/.repocafe/db.sqlite`. Open
+On first run this creates `~/.repocafe/config.json` and `~/.repocafe/db.pdb`. Open
 `~/.repocafe/config.json` and set `scanRoot` to the folder you want scanned (defaults to
 `~/code`), then restart the app — config is only read at startup. Click **Scan now** once the
 window opens.
@@ -57,12 +58,30 @@ npm start
 Neither package is published to npm — everything here is a local-only workspace, installed
 straight from this repo.
 
+## Tests
+
+```bash
+npm test               # unit + integration tests
+npm run test:watch     # re-run on change
+npm run test:coverage  # adds a coverage table and coverage/lcov.info
+```
+
+No test framework to install: the suite runs on Node's built-in test runner (`node:test`) — the
+same taste for using what's already there that picked a dependency-free database. The integration
+tests build throwaway git
+repositories in a temp directory and skip themselves if `git` isn't on `PATH`; nothing ever reads
+or writes your real `~/.repocafe`. See `test/README.md` for the layout, the conventions, and
+what's deliberately not covered yet.
+
+CI runs the same commands plus a frontend build on every push and pull request
+(`.github/workflows/ci.yml`).
+
 ## Packaging (build a real app you can double-click)
 
 ```bash
-npm run dist:mac     # -> dist-electron/RepoCafé-<version>-arm64.dmg (+ a .zip)
-npm run dist:win     # -> dist-electron/RepoCafé Setup <version>.exe
-npm run dist:linux   # -> dist-electron/RepoCafé-<version>.AppImage
+npm run dist:mac     # -> dist-electron/repocafe-<version>-arm64.dmg (+ a .zip)
+npm run dist:win     # -> dist-electron/repocafe-<version>-x64.exe
+npm run dist:linux   # -> dist-electron/repocafe-<version>-x64.AppImage
 npm run dist         # builds for whatever platform you're running this on
 ```
 
@@ -72,6 +91,10 @@ the machine that runs it. Build on the platform you're targeting: `dist:mac` nee
 (it shells out to `sips`, a macOS-only tool, for the `.dmg` — the `.zip` target works cross-platform,
 but the installer doesn't).
 
+Tagging a release (`git tag v0.1.0 && git push origin v0.1.0`) runs the same three builds on
+GitHub-hosted runners and attaches the results to a draft GitHub Release — see
+`.github/workflows/release.yml`.
+
 The macOS build is unsigned (no Apple Developer account involved) — the first time you open it,
 right-click the app and choose **Open** rather than double-clicking, or Gatekeeper will refuse it
 outright with no "Open anyway" option. After that first launch it opens normally. App icon and
@@ -79,7 +102,9 @@ per-platform build settings live in `build/` and the `"build"` key of `package.j
 
 ## Configuration
 
-Everything lives in `~/.repocafe/config.json`, created with defaults on first run:
+Everything lives in `~/.repocafe/config.json`, created with defaults on first run (set
+`REPOCAFE_HOME` to keep that state somewhere else — the test suite uses it to point at a temp
+directory):
 
 | Key | Meaning | Default |
 |---|---|---|
@@ -91,23 +116,43 @@ Everything lives in `~/.repocafe/config.json`, created with defaults on first ru
 
 Per-repo overrides (priority, notes, namespace, which paths to track, which remotes count toward
 "needs push", and custom test/build/deploy/start commands) are set from the app itself, via each
-repo's edit modal — they persist to the local SQLite database, not to `config.json`.
+repo's edit modal — they persist to the local database (`~/.repocafe/db.pdb`), not to
+`config.json`.
 
 ## Project structure
 
 ```
 repocafe/
 ├── electron/   Main process — window lifecycle, IPC handlers, git/session/persistence logic
-│               (scans scanRoot, runs git, persists metadata in SQLite, runs test/build/deploy/
+│               (scans scanRoot, runs git, persists metadata locally, runs test/build/deploy/
 │               start as live-streamed sessions). No HTTP server — the renderer talks to this
 │               over Electron IPC only.
-├── frontend/   Vue 3 + Vite UI (the renderer process)
+├── frontend/   Vue 3 + Vite UI (the renderer process). src/assets/fonts/ holds the two bundled
+│               webfonts — the app loads nothing from the network, including its own typography
+├── test/       Unit + integration tests (node:test, no framework) — see test/README.md
 ├── build/      Packaging assets (app icon in .icns/.ico/.png) — see "Packaging" above
 └── docs/       Design docs — read before touching actions/sessions or the scanning/data model
 ```
 
+## License
+
+[Apache License 2.0](LICENSE) — Copyright 2026 Fabien Bavent (AxFab).
+
+You can use, modify and redistribute this, including commercially. If you ship a modified version,
+Apache-2.0 asks three things of you: keep the license and the copyright notice, say which files you
+changed, and pass on the contents of [`NOTICE`](NOTICE). The name "RepoCafé" isn't part of the
+grant — fork it freely, just don't use the name to promote your fork.
+
+The two bundled webfonts are under the SIL Open Font License 1.1, not Apache-2.0 — see
+[`NOTICE`](NOTICE) and `frontend/src/assets/fonts/`.
+
 ## Learn more
 
+- [`SECURITY.md`](SECURITY.md) — what the app runs and where those commands come from (short
+  version: never from a scanned repo), what it deliberately can't do, and how to report a
+  vulnerability
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) — how to
+  contribute, and how this space is run
 - `CLAUDE.md` — orientation for working in this codebase (structure, conventions, gotchas)
 - `docs/actions.md` — the six-action model and the session engine (spawn, live streaming, stop/
   restart, the terminal panel)

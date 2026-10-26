@@ -136,13 +136,11 @@ ordinary `ipcRenderer.invoke()` calls the other direction. No need for a real ps
 platform-specific quirks), so worth keeping tail-only as a deliberate boundary rather than
 something that creeps in later.
 
-This used to run over SSE (the app had a separate Fastify HTTP server before its Electron
-migration — see `docs/architecture.md`). Moving to IPC was a genuine simplification, not just a
-transport swap: SSE needed explicit reconnect-detection (a dropped connection had to notice it
-reconnected and re-fetch a replay to catch up on what it missed). IPC listeners don't drop and
-reconnect the way a network connection does — the renderer either exists or it doesn't — so the
-only remaining case is a full renderer reload, which just re-runs `connect()` from scratch,
-already handled by a fresh `session:getReplay` call before it subscribes.
+Going over IPC rather than a network transport also removes a whole class of problem: there's no
+reconnect-detection anywhere, because IPC listeners don't drop and reconnect the way a network
+connection does — the renderer either exists or it doesn't. The only case left is a full renderer
+reload, which just re-runs `connect()` from scratch, already handled by a fresh
+`session:getReplay` call before it subscribes.
 
 ANSI color rendering on the client side is a good candidate for `xterm.js` — it's the de facto
 standard for this (VS Code uses it), handles ANSI/VT100 sequences correctly, and works fine in a

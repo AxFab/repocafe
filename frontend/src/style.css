@@ -25,6 +25,8 @@
   --status-yellow: #c9a13f;
   --status-green: #4f7a3f;
 
+  /* Both families are bundled — see frontend/src/assets/fonts/ — so these never hit the network.
+     The fallbacks still matter for the brief moment before the woff2 files are decoded. */
   --font-serif: 'DM Serif Display', Georgia, serif;
   --font-sans: 'Public Sans', system-ui, sans-serif;
 }
@@ -41,6 +43,10 @@ body {
   color: var(--ink);
   font-family: var(--font-sans);
 }
+
+/* The main window scroll container is `.content` in App.vue (its own height:100vh; overflow-y:auto)
+   rather than html/body — that's what lets its scrollbar sit at the terminal panel's left edge
+   instead of the outer viewport edge when the panel is open. See App.vue for the scrollbar rules. */
 
 #app {
   min-height: 100vh;

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import Icon from './Icon.vue';
 import { useActions } from '../composables/useActions.js';
 import { useRepos } from '../composables/useRepos.js';
 import { useSession } from '../composables/useSession.js';
@@ -84,7 +85,7 @@ function toggleExpanded(item) {
 
 <template>
   <span ref="root" class="actions-menu">
-    <button class="trigger" @click="toggle" title="Actions" aria-label="Actions">⚡</button>
+    <button class="trigger" @click="toggle" title="Actions" aria-label="Actions"><Icon name="zap" /></button>
 
     <div v-if="open" class="menu">
       <p v-if="lastError" class="session-warning">{{ lastError }}</p>
@@ -131,6 +132,9 @@ function toggleExpanded(item) {
 }
 
 .trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid #c4b69e;
   background: transparent;
   color: var(--ink);

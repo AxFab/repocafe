@@ -3,9 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const REPOCAFE_DIR = path.join(os.homedir(), '.repocafe');
+// Everything the app persists lives in one directory. REPOCAFE_HOME overrides it — that's what
+// the test suite uses to point config + database at a throwaway temp dir instead of the real
+// ~/.repocafe (see test/helpers/tmp-home.js), and it doubles as an escape hatch for anyone who
+// wants their config somewhere else.
+export const REPOCAFE_DIR = process.env.REPOCAFE_HOME || path.join(os.homedir(), '.repocafe');
 export const CONFIG_PATH = path.join(REPOCAFE_DIR, 'config.json');
-export const DB_PATH = path.join(REPOCAFE_DIR, 'db.sqlite');
+export const DB_PATH = path.join(REPOCAFE_DIR, 'db.pdb');
 
 const DEFAULT_CONFIG = {
   scanRoot: path.join(os.homedir(), 'code'),
