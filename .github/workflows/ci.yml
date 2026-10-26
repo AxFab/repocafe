@@ -1,0 +1,48 @@
+# Runs on every push and pull request: unit tests (with coverage) + a real frontend build.
+# Deliberately does NOT download the Electron binary — nothing here launches the app, and the
+# download is ~100 MB per run (see ELECTRON_SKIP_BINARY_DOWNLOAD below).
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # The app runs on Node 18+, but the test runner's glob patterns and coverage reporters
+          # need 22+. Keep this in sync with README's "Requirements".
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Unit tests + coverage
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: coverage/lcov.info
+          if-no-files-found: warn
+
+      - name: Build frontend
+        run: npm run build

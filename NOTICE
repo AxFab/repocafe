@@ -1,0 +1,32 @@
+RepoCafé
+Copyright 2026 Fabien Bavent (AxFab)
+
+This product includes software developed by Fabien Bavent
+(https://github.com/AxFab/repocafe).
+
+--------------------------------------------------------------------------------
+Third-party components
+--------------------------------------------------------------------------------
+
+This product bundles the following software:
+
+  * @axfab/pocket-db (embedded document store)
+    Copyright (c) Fabien Bavent
+    https://github.com/AxFab/pocket-db
+    License: MIT — see node_modules/@axfab/pocket-db/LICENSE in a source checkout,
+    or the copy inside the packaged application.
+
+This product bundles two webfont families, each licensed under the SIL Open Font
+License 1.1. Their full license texts ship alongside the font files in
+frontend/src/assets/fonts/ and must be retained when redistributing them:
+
+  * Public Sans
+    Copyright 2015 The Public Sans Project Authors
+    https://github.com/uswds/public-sans
+    License: OFL-1.1 (frontend/src/assets/fonts/OFL-Public-Sans.txt)
+
+  * DM Serif Display
+    Copyright 2014-2017 Adobe Systems Incorporated, with Reserved Font Name
+    'Source'. Copyright 2019 Google LLC.
+    https://fonts.google.com/specimen/DM+Serif+Display
+    License: OFL-1.1 (frontend/src/assets/fonts/OFL-DM-Serif-Display.txt)
