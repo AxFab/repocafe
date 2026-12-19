@@ -23,6 +23,14 @@ contextBridge.exposeInMainWorld('repocafe', {
   // { action, session } and hand off to the session:* channels below for live output.
   runAction: (repoPath, actionKey) => ipcRenderer.invoke('repos:runAction', repoPath, actionKey),
 
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (body) => ipcRenderer.invoke('settings:save', body),
+  pickFolder: () => ipcRenderer.invoke('settings:pickFolder'),
+  fetchPortalIcon: (webUrlTemplate) => ipcRenderer.invoke('portals:fetchIcon', webUrlTemplate),
+  // target: 'editor' | 'terminal' | 'files'. The command comes from config.json, never from here.
+  openRepo: (repoPath, target) => ipcRenderer.invoke('open:repo', repoPath, target),
+  openRemote: (repoPath, remoteName) => ipcRenderer.invoke('open:remote', repoPath, remoteName),
+
   getSessionReplay: () => ipcRenderer.invoke('session:getReplay'),
   stopSession: () => ipcRenderer.invoke('session:stop'),
   restartSessionStep: (stepId) => ipcRenderer.invoke('session:restartStep', stepId),

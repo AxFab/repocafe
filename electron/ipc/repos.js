@@ -9,57 +9,71 @@ import {
   fetchRemotesAndRefresh,
   pushRemotesAndRefresh,
 } from '../lib/git-scanner.js';
-import { getCached, setCached, patchCachedRepo, invalidateCache } from '../lib/cache.js';
+import { getCached, setCached, patchCachedRepo, invalidateCache, mapCached } from '../lib/cache.js';
 import { getRepoRow, updateRepoMeta, setActionOverride, getNamespaces, getStacks } from '../lib/db.js';
 import { validateRepoPatch } from '../lib/patch-validation.js';
 import { startSession } from '../lib/session-manager.js';
-import { loadConfig } from '../config.js';
+import { getConfig } from '../config.js';
+import { decorateRemotes } from '../lib/portals.js';
 
 // All four run through the session engine — test/build/deploy serially fail-fast, start in
 // parallel. See docs/actions.md.
 const SESSION_ACTIONS = ['test', 'build', 'deploy', 'start'];
 
-export function registerRepoHandlers() {
-  const config = loadConfig();
+// Every remote that leaves this file carries host/webUrl/portalId from the current portals
+// config (see electron/lib/portals.js) — the scanner itself only knows about git.
+function withLinks(remotes) {
+  return decorateRemotes(remotes, getConfig().portals);
+}
 
+async function scanAll() {
+  const config = getConfig();
+  const repos = await scanRepos({
+    scanRoots: config.scanRoots,
+    ignoredFolders: config.ignoredFolders,
+    stackDefaults: config.stackDefaults,
+  });
+  const decorated = repos.map((r) => ({ ...r, remotes: withLinks(r.remotes) }));
+  setCached(decorated, config.cacheTTL);
+  return decorated;
+}
+
+/** Re-applies the portals config to the cached scan — used after Settings changes the portals. */
+export function refreshCachedLinks() {
+  mapCached((repo) => ({ ...repo, remotes: withLinks(repo.remotes) }));
+}
+
+export function registerRepoHandlers() {
   ipcMain.handle('repos:list', async () => {
     const cached = getCached();
     if (cached) return { repos: cached, cached: true };
-
-    const repos = await scanRepos({
-      scanRoot: config.scanRoot,
-      ignoredFolders: config.ignoredFolders,
-      stackDefaults: config.stackDefaults,
-    });
-    setCached(repos, config.cacheTTL);
-    return { repos, cached: false };
+    return { repos: await scanAll(), cached: false };
   });
 
   ipcMain.handle('repos:scan', async () => {
     invalidateCache();
-    const repos = await scanRepos({
-      scanRoot: config.scanRoot,
-      ignoredFolders: config.ignoredFolders,
-      stackDefaults: config.stackDefaults,
-    });
-    setCached(repos, config.cacheTTL);
+    const repos = await scanAll();
     return { repos, scannedAt: new Date().toISOString() };
   });
 
   ipcMain.handle('namespaces:list', () => ({ namespaces: getNamespaces() }));
   ipcMain.handle('stacks:list', () => ({ stacks: getStacks() }));
 
-  ipcMain.handle('config:get', () => ({
-    scanRoot: config.scanRoot,
-    cacheTTL: config.cacheTTL,
-    stackDefaults: config.stackDefaults,
-    ignoredFolders: config.ignoredFolders,
-    terminal: config.terminal,
-  }));
+  ipcMain.handle('config:get', () => {
+    const config = getConfig();
+    return {
+      scanRoots: config.scanRoots,
+      cacheTTL: config.cacheTTL,
+      stackDefaults: config.stackDefaults,
+      ignoredFolders: config.ignoredFolders,
+      terminal: config.terminal,
+    };
+  });
 
   // repoPath arrives as a plain IPC argument, not a URL segment — no base64url encode/decode
   // needed anywhere in this file, see docs/architecture.md's path-encoding note.
   ipcMain.handle('repos:patch', async (event, repoPath, body) => {
+    const config = getConfig();
     const validated = validateRepoPatch(body);
     if (validated.error) return { error: validated.error };
     const { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides } =
@@ -105,7 +119,7 @@ export function registerRepoHandlers() {
         updated.pathStacks,
         config.stackDefaults
       );
-      Object.assign(cachePatch, status);
+      Object.assign(cachePatch, status, { remotes: withLinks(status.remotes) });
     }
 
     patchCachedRepo(repoPath, cachePatch);
@@ -119,11 +133,12 @@ export function registerRepoHandlers() {
   //   { error }           — anything rejected before either of those happens (unknown repo or
   //                          action, no steps configured, a session already running)
   ipcMain.handle('repos:runAction', async (event, repoPath, actionKey) => {
+    const config = getConfig();
     const repoRow = getRepoRow(repoPath);
     if (!repoRow) return { error: 'Unknown repo. Run repos:scan first.' };
 
     if (actionKey === 'fetch') {
-      const { fetchResults, remotes, needsPush, pathStatuses, actions } =
+      const { fetchResults, remotes: rawRemotes, needsPush, pathStatuses, actions } =
         await fetchRemotesAndRefresh(
           repoPath,
           repoRow.trackedPaths,
@@ -131,6 +146,7 @@ export function registerRepoHandlers() {
           repoRow.pathStacks,
           config.stackDefaults
         );
+      const remotes = withLinks(rawRemotes);
       patchCachedRepo(repoPath, { remotes, needsPush, pathStatuses, actions });
 
       const anyFailed = fetchResults.some((r) => !r.ok);
@@ -150,7 +166,7 @@ export function registerRepoHandlers() {
     }
 
     if (actionKey === 'push') {
-      const { pushResults, remotes, needsPush, pathStatuses, actions } =
+      const { pushResults, remotes: rawRemotes, needsPush, pathStatuses, actions } =
         await pushRemotesAndRefresh(
           repoPath,
           repoRow.trackedPaths,
@@ -158,6 +174,7 @@ export function registerRepoHandlers() {
           repoRow.pathStacks,
           config.stackDefaults
         );
+      const remotes = withLinks(rawRemotes);
       patchCachedRepo(repoPath, { remotes, needsPush, pathStatuses, actions });
 
       const anyFailed = pushResults.some((r) => !r.ok);

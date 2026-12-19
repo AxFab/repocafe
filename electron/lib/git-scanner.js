@@ -1,5 +1,5 @@
-// Walks `scanRoot`, finds every git repository under it, and gathers git
-// status + basic tech detection for each. See SPECS.md section 5.
+// Walks each configured scan root, finds every git repository under it, and gathers git
+// status + basic tech detection for each. See docs/architecture.md.
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -243,7 +243,7 @@ function computeNeedsPush(remotes) {
 /**
  * Recomputes one repo's remotes, needsPush, pathStatuses, and resolved actions against the
  * (possibly just-edited) trackedPaths / uncheckedRemotes / pathStacks / action overrides, without
- * rescanning the whole scanRoot. Used right after a PATCH or an action run so the UI updates
+ * rescanning every scan root. Used right after a PATCH or an action run so the UI updates
  * immediately instead of waiting for the next full scan. `stackDefaults` is config.stackDefaults
  * (see electron/config.js) — needed to resolve test/build steps for whatever stack each tracked
  * path currently reports.
@@ -428,19 +428,31 @@ async function scanOneRepo(repoPath, scanRoot, trackedPaths, uncheckedRemotes, p
 }
 
 /**
- * Scans `scanRoot` for git repos and returns the full per-repo payload
+ * Scans every root in `scanRoots` for git repos and returns the full per-repo payload
  * (git status merged with DB metadata: priority, notes, namespace, stack, trackedPaths,
- * uncheckedRemotes).
+ * uncheckedRemotes). Each repo carries the `root` it was found under, and its `relativePath` is
+ * relative to that root. Roots may overlap (one nested in another): a repo is reported once,
+ * under the first root listed that contains it. A missing or unreadable root contributes nothing.
+ * `scanRoot` (a single string) is still accepted for callers that predate multiple roots.
  */
-export async function scanRepos({ scanRoot, ignoredFolders, stackDefaults }) {
-  const repoPaths = await findGitRepos(scanRoot, ignoredFolders);
+export async function scanRepos({ scanRoots, scanRoot, ignoredFolders, stackDefaults }) {
+  const roots = scanRoots ?? (scanRoot ? [scanRoot] : []);
+
+  const rootOf = new Map(); // repoPath -> root
+  for (const root of roots) {
+    for (const repoPath of await findGitRepos(root, ignoredFolders)) {
+      if (!rootOf.has(repoPath)) rootOf.set(repoPath, root);
+    }
+  }
+  const repoPaths = [...rootOf.keys()];
+  const relativeTo = (repoPath) => path.relative(rootOf.get(repoPath), repoPath) || '.';
 
   // Make sure every discovered repo has a row in the DB *before* reading trackedPaths back —
   // computePathStatuses needs each repo's tracked paths as it scans.
   for (const repoPath of repoPaths) {
     touchRepo({
       path: repoPath,
-      relativePath: path.relative(scanRoot, repoPath) || '.',
+      relativePath: relativeTo(repoPath),
       name: path.basename(repoPath),
     });
   }
@@ -451,7 +463,7 @@ export async function scanRepos({ scanRoot, ignoredFolders, stackDefaults }) {
     repoPaths.map((repoPath) =>
       scanOneRepo(
         repoPath,
-        scanRoot,
+        rootOf.get(repoPath),
         meta.get(repoPath)?.trackedPaths ?? ['/'],
         meta.get(repoPath)?.uncheckedRemotes ?? [],
         meta.get(repoPath)?.pathStacks ?? {},
@@ -463,6 +475,7 @@ export async function scanRepos({ scanRoot, ignoredFolders, stackDefaults }) {
   return results
     .map((repo) => ({
       ...repo,
+      root: rootOf.get(repo.path),
       priority: meta.get(repo.path)?.priority ?? 'medium',
       notes: meta.get(repo.path)?.notes ?? null,
       namespace: meta.get(repo.path)?.namespace ?? 'default',

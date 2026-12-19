@@ -196,3 +196,52 @@ describe('scanRepos — metadata a scan must not lose', { skip }, () => {
     assert.deepEqual(fresh.pathStacks, {});
   });
 });
+
+describe('scanRepos — several scan roots', { skip }, () => {
+  test('repos from every root are listed, each with its root and a path relative to it', async () => {
+    const rootA = createScanRoot();
+    const rootB = createScanRoot();
+    try {
+      createRepo(rootA, 'alpha');
+      createRepo(rootB, 'tools/beta');
+      const repos = await scanRepos({ scanRoots: [rootA, rootB], ignoredFolders: [], stackDefaults });
+      const byName = Object.fromEntries(repos.map((r) => [r.name, r]));
+      assert.equal(byName.alpha.root, rootA);
+      assert.equal(byName.alpha.relativePath, 'alpha');
+      assert.equal(byName.beta.root, rootB);
+      assert.equal(byName.beta.relativePath, path.join('tools', 'beta'));
+    } finally {
+      removeScanRoot(rootA);
+      removeScanRoot(rootB);
+    }
+  });
+
+  test('overlapping roots list a repo once, under the first root that contains it', async () => {
+    const outer = createScanRoot();
+    try {
+      createRepo(outer, 'inner/gamma');
+      const inner = path.join(outer, 'inner');
+      const repos = await scanRepos({ scanRoots: [inner, outer], ignoredFolders: [], stackDefaults });
+      const gammas = repos.filter((r) => r.name === 'gamma');
+      assert.equal(gammas.length, 1);
+      assert.equal(gammas[0].root, inner);
+    } finally {
+      removeScanRoot(outer);
+    }
+  });
+
+  test('a root that does not exist contributes nothing instead of failing the scan', async () => {
+    const root = createScanRoot();
+    try {
+      createRepo(root, 'delta');
+      const repos = await scanRepos({
+        scanRoots: [path.join(root, 'missing'), root],
+        ignoredFolders: [],
+        stackDefaults,
+      });
+      assert.deepEqual(repos.map((r) => r.name), ['delta']);
+    } finally {
+      removeScanRoot(root);
+    }
+  });
+});

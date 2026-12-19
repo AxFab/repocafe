@@ -11,20 +11,30 @@ maintenance branches, and a fix ships in the next release rather than as a backp
 
 ## What the app can do
 
-- **Read** every git repository under your configured `scanRoot`, and run read-only git commands in
+- **Read** every git repository under your configured scan folders, and run read-only git commands in
   them (`status`, `branch`, `remote`, `describe`, `rev-list`, `log`).
 - **Write**, over the network, only when you click: `git fetch` and `git push` against the remotes
   that repo already has configured.
 - **Spawn arbitrary shell commands** for the `test`, `build`, `deploy` and `start` actions, in a
   repo's own directory, with your user's privileges.
+- **Launch the editor, terminal and file manager you configured** on a repo's folder (Settings →
+  Open with). These commands come from `config.json` only and run without a shell: the repo path is
+  passed as a single argument, never interpolated into a command line. The renderer can only ask
+  to open a repo the database already knows, with one of three fixed targets.
+- **Open a remote's web page** in your default browser, built from the portal templates in
+  Settings. Only `http(s)` URLs are opened, and the URL is computed in the main process from
+  `git remote get-url`, not taken from the UI.
 - **Store** per-repo metadata in `~/.repocafe/db.pdb` and its settings in
   `~/.repocafe/config.json`.
 
 ## What it can't do
 
-- **No network of its own.** The app makes no HTTP requests, has no telemetry, no crash reporting,
-  no auto-update, and no account. The only things that touch the network are `git fetch`/`git push`
-  and whatever command you configured. Fonts and every other asset are bundled — enforced by a
+- **No network of its own.** The app makes no HTTP requests in the background, has no telemetry,
+  no crash reporting, no auto-update, and no account. The only things that touch the network are
+  `git fetch`/`git push`, whatever command you configured, and one explicit exception: the
+  **Fetch icon** button in Settings downloads a git portal's favicon (https only, size-capped,
+  checked to actually be an image) and stores it in `config.json`. It never runs unless you click
+  it. Fonts and every other asset are bundled — enforced by a
   Content Security Policy with `default-src 'none'`, not just by intent (see
   `frontend/index.html`).
 - **No HTTP server, no open port.** The UI talks to the backend over Electron IPC. There is nothing
@@ -56,7 +66,7 @@ Three consequences follow, and all three are by design:
 2. **Your command then runs that repo's code.** `npm test` executes the test script from that
    repo's `package.json`; `make` runs its makefile. Clicking **test** on a repository you don't
    trust is exactly as dangerous as running `npm test` in it yourself in a terminal — no more, no
-   less. RepoCafé adds a button, not a sandbox. Don't point `scanRoot` at a directory where you
+   less. RepoCafé adds a button, not a sandbox. Don't point a scan folder at a directory where you
    drop other people's code unreviewed.
 3. **git runs its own hooks and config, as it always does.** A repository's `.git` directory can
    make git itself execute programs — a `pre-push` hook on push, or settings like `core.fsmonitor`

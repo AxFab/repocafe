@@ -4,6 +4,7 @@ import ActionsMenu from './ActionsMenu.vue';
 import Icon from './Icon.vue';
 import RepoEditModal from './RepoEditModal.vue';
 import { useRepos } from '../composables/useRepos.js';
+import { useSettings } from '../composables/useSettings.js';
 import { relativeTime, daysSince } from '../lib/relativeTime.js';
 
 const props = defineProps({
@@ -11,7 +12,26 @@ const props = defineProps({
 });
 
 const { updateRepo, namespaces, stacks, error } = useRepos();
+const { settings, portalsById, openRepo, openRemote, webRemotes } = useSettings();
 const editOpen = ref(false);
+
+// One web button per distinct page — two remotes pointing at the same repo (origin + a push
+// URL alias, say) would otherwise show the same icon twice.
+const webLinks = computed(() => {
+  const seen = new Set();
+  const links = [];
+  for (const remote of webRemotes(props.repo)) {
+    if (seen.has(remote.webUrl)) continue;
+    seen.add(remote.webUrl);
+    const portal = portalsById.value[remote.portalId];
+    links.push({
+      remote: remote.name,
+      icon: portal?.icon ?? null,
+      title: `Open ${remote.name} on ${portal?.name ?? 'the web'} — ${remote.webUrl}`,
+    });
+  }
+  return links;
+});
 
 const isStale = computed(() => daysSince(props.repo.lastCommitDate) > 60);
 
@@ -138,6 +158,33 @@ async function onSaveEdit(patch) {
     </span>
 
     <span class="repo-controls">
+      <span class="open-group">
+        <button
+          v-if="settings?.openWith.editor"
+          class="open-btn"
+          title="Open in editor"
+          @click="openRepo(repo.path, 'editor')"
+        ><Icon name="code" /></button>
+        <button
+          v-if="settings?.openWith.terminal"
+          class="open-btn"
+          title="Open in terminal"
+          @click="openRepo(repo.path, 'terminal')"
+        ><Icon name="terminal" /></button>
+        <button class="open-btn" title="Show in file manager" @click="openRepo(repo.path, 'files')">
+          <Icon name="folder" />
+        </button>
+        <button
+          v-for="link in webLinks"
+          :key="link.remote"
+          class="open-btn"
+          :title="link.title"
+          @click="openRemote(repo.path, link.remote)"
+        >
+          <img v-if="link.icon" :src="link.icon" alt="" class="portal-icon" />
+          <Icon v-else name="globe" />
+        </button>
+      </span>
       <button class="edit-btn" @click="editOpen = true" title="Edit project"><Icon name="edit" /></button>
     </span>
 
@@ -313,6 +360,43 @@ async function onSaveEdit(patch) {
   align-items: center;
   gap: 10px;
   flex: none;
+}
+
+.open-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.open-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  border: none;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  font-size: 14px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.open-btn:first-child {
+  border-left: none;
+}
+
+.open-btn:hover {
+  color: var(--ink);
+  background: rgba(179, 146, 104, 0.12);
+}
+
+.portal-icon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
 }
 
 .edit-btn {

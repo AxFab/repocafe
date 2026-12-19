@@ -31,6 +31,12 @@ export function patchCachedRepo(repoPath, patch) {
   entry.data[idx] = { ...entry.data[idx], ...patch };
 }
 
+/** Replaces every cached repo with fn(repo), keeping the expiry. No-op when nothing is cached. */
+export function mapCached(fn) {
+  if (!entry) return;
+  entry.data = entry.data.map(fn);
+}
+
 export function getCacheMeta() {
   if (!entry) return { cached: false, expiresAt: null };
   return { cached: true, expiresAt: entry.expiresAt };

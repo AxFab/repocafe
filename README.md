@@ -43,9 +43,10 @@ cd frontend && npm run dev    # terminal 1 — http://localhost:5173
 npm run dev                   # terminal 2 — launches the Electron window
 ```
 
-On first run this creates `~/.repocafe/config.json` and `~/.repocafe/db.pdb`. Open
-`~/.repocafe/config.json` and set `scanRoot` to the folder you want scanned (defaults to
-`~/code`), then restart the app — config is only read at startup. Click **Scan now** once the
+On first run this creates `~/.repocafe/config.json` and `~/.repocafe/db.pdb`. Open **Settings**
+(bottom of the sidebar) to choose the folders to scan (`~/code` by default), your editor and
+terminal, and the git portals used to open a remote's web page. Changes apply as soon as you save —
+no restart. Click **Scan now** once the
 window opens.
 
 **Running without the dev server** (built frontend, single process):
@@ -100,17 +101,29 @@ right-click the app and choose **Open** rather than double-clicking, or Gatekeep
 outright with no "Open anyway" option. After that first launch it opens normally. App icon and
 per-platform build settings live in `build/` and the `"build"` key of `package.json`.
 
+## Using it
+
+- **Open a repo** in your editor, terminal, file manager or on its forge with the buttons on each
+  row. The web buttons show the portal's favicon once you've fetched it in Settings.
+- **⌘K / Ctrl+K** opens a palette: type a few letters of a repo's name or path, then ↵ for the
+  editor, ⌘↵ / Ctrl+↵ for the terminal, ⇧↵ for the file manager, ⌥↵ / Alt+↵ for the web page.
+- **/** jumps to the filter box above the list (Esc clears it).
+- With more than one scan folder, the sidebar lists them under **Folders**.
+
 ## Configuration
 
 Everything lives in `~/.repocafe/config.json`, created with defaults on first run (set
 `REPOCAFE_HOME` to keep that state somewhere else — the test suite uses it to point at a temp
-directory):
+directory). The first four keys below are edited from the Settings screen; the rest are
+file-only, and take effect at the next launch:
 
 | Key | Meaning | Default |
 |---|---|---|
-| `scanRoot` | Folder scanned for git repos | `~/code` |
-| `cacheTTL` | Seconds the repo list is cached in memory | `300` |
+| `scanRoots` | Folders scanned for git repos (a legacy single `scanRoot` is still read) | `["~/code"]` |
 | `ignoredFolders` | Directory names never descended into | `["node_modules", ".git", "dist"]` |
+| `openWith.editor` / `.terminal` / `.files` | Command lines for the "open in…" buttons; `{path}` is the repo folder. Empty `files` means the system file manager; empty `editor`/`terminal` hides the button | per platform, see `electron/config.js` |
+| `portals` | `[{ name, host, webUrl, icon }]` — a remote whose host matches `host` (`*.example.com` for subdomains, or an SSH alias) opens at `webUrl`, a template using `{path}`, `{owner}`, `{repo}`, `{host}` | GitHub, GitLab, Bitbucket, Codeberg |
+| `cacheTTL` | Seconds the repo list is cached in memory | `300` |
 | `stackDefaults.test` / `.build` | Default command per detected stack (node/python/go/rust/Java/C/C#), used when a repo has no override | see `electron/config.js` |
 | `terminal.ringBufferLines` | Output lines kept per session step before older ones drop | `10000` |
 
@@ -124,7 +137,7 @@ repo's edit modal — they persist to the local database (`~/.repocafe/db.pdb`),
 ```
 repocafe/
 ├── electron/   Main process — window lifecycle, IPC handlers, git/session/persistence logic
-│               (scans scanRoot, runs git, persists metadata locally, runs test/build/deploy/
+│               (scans the scan folders, runs git, persists metadata locally, runs test/build/deploy/
 │               start as live-streamed sessions). No HTTP server — the renderer talks to this
 │               over Electron IPC only.
 ├── frontend/   Vue 3 + Vite UI (the renderer process). src/assets/fonts/ holds the two bundled

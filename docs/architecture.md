@@ -15,13 +15,14 @@ the renderer.
 
 1. `electron/main.js` boots the app, creates the `BrowserWindow` (`contextIsolation: true`,
    `nodeIntegration: false`, `sandbox: true`), and calls `registerIpcHandlers()`
-   (`electron/ipc/index.js`), which wires up `electron/ipc/repos.js` and `electron/ipc/sessions.js`.
+   (`electron/ipc/index.js`), which wires up `electron/ipc/repos.js`, `electron/ipc/sessions.js`
+   and `electron/ipc/settings.js`.
    `electron/config.js` loads `~/.repocafe/config.json` once at startup.
 2. `window.repocafe.listRepos()` → `ipcMain.handle('repos:list', ...)` returns the in-memory cache
    (`electron/lib/cache.js`, TTL from `config.cacheTTL`) if fresh, otherwise calls `scanRepos()`
    (`electron/lib/git-scanner.js`), caches the result, and returns it. `scanRepos()` (the
    `repos:scan` handler) forces a fresh scan regardless of TTL.
-3. `scanRepos()` walks `scanRoot` for directories containing a `.git` entry (skipping
+3. `scanRepos()` walks each of `scanRoots` for directories containing a `.git` entry (skipping
    `ignoredFolders` and dotfolders, not descending into a repo once found), then runs
    `scanOneRepo()` per repo in parallel. Each repo's DB row is upserted (`touchRepo`) before its
    metadata is read back, so `trackedPaths`/`pathStacks`/`uncheckedRemotes` are always available by
@@ -128,8 +129,12 @@ in it needs no special handling anywhere.
 
 ## Config file (`~/.repocafe/config.json`)
 
-Created on first run with defaults (`electron/config.js`). Reloaded once when the app starts, not
-watched — restart the app after editing it.
+Created on first run with defaults (`electron/config.js`). Read once at startup, then kept in
+memory: app code reads it through `getConfig()`, never by re-reading the file. The Settings screen
+writes it through `settings:save` → `validateSettingsPatch()` (`electron/lib/settings-validation.js`)
+→ `saveConfig()`, which merges the patch into what's on disk (unknown keys are kept), writes a temp
+file and renames it over the original, and updates the in-memory value — so a save applies
+immediately. Editing the file by hand still needs a restart.
 
 The directory holding it (config + `db.pdb`) is `~/.repocafe` unless `REPOCAFE_HOME` says
 otherwise. That override is what lets the test suite run against a throwaway database instead of
@@ -138,15 +143,51 @@ time, which is why tests have to set it before importing anything that pulls in 
 
 | Key | Meaning |
 |---|---|
-| `scanRoot` | Directory scanned for git repos (default `~/code`) |
+| `scanRoots` | Directories scanned for git repos (default `["~/code"]`). A legacy single `scanRoot` is read as a one-item list and dropped from the file at the next save |
+| `openWith` | `{ editor, terminal, files }` command lines for the "open in…" buttons (see below) |
+| `portals` | Remote host → web URL templates, with an optional favicon (see below) |
 | `cacheTTL` | Seconds the scanned repo list is cached in memory |
 | `stackDefaults.test` / `.build` | Stack -> default command, used when a repo has no override (see `docs/actions.md`'s resolution chain) |
 | `ignoredFolders` | Directory names never descended into while scanning (default includes `node_modules`, `.git`, `dist`) |
 | `terminal.ringBufferLines` | Per-step output line cap for sessions (default 10000) |
 
-A partially-filled `config.json` is fine — `loadConfig()` merges it over the defaults,
-`stackDefaults` one level deeper so overriding just `stackDefaults.build.node` doesn't drop every
-other stack's default.
+A partially-filled `config.json` is fine — `mergeWithDefaults()` lays it over the defaults,
+`stackDefaults` and `openWith` one level deeper so overriding just `stackDefaults.build.node`
+doesn't drop every other stack's default. `portals`, when present, replaces the built-in list
+outright (so deleting GitHub from it sticks).
+
+## Several scan roots
+
+Each root is walked in order; a repo found under two overlapping roots is reported once, under the
+first. Every repo carries the `root` it came from and a `relativePath` relative to that root — the
+sidebar's **Folders** section filters on `root`. A missing root just contributes nothing.
+
+## Opening a repo elsewhere (`electron/lib/openers.js`, `electron/ipc/settings.js`)
+
+`open:repo(repoPath, target)` with `target` ∈ `editor | terminal | files`. The handler checks the
+path is a repo the database knows, takes the command line from `config.openWith[target]`, splits it
+shell-style (`splitCommand`, quotes but no expansion), substitutes `{path}` inside each argument and
+spawns it detached, **without a shell** (except on Windows, where `.cmd` shims need one and each
+argument is quoted). An empty `files` command falls back to `shell.openPath()`. On macOS/Linux the
+spawned process gets the Homebrew / `~/.local/bin` directories appended to `PATH`, since an app
+started from the Finder doesn't inherit the shell's.
+
+## Git portals (`electron/lib/portals.js`)
+
+`parseRemoteUrl()` understands `https://`, `ssh://`, `git://` and scp-like `host:owner/repo`
+remotes, and returns `{ host, path }` (local paths and `file://` return null). `findPortal()`
+picks the first portal whose `host` matches exactly or by `*.domain` wildcard; `fillWebUrl()` fills
+`{host}`, `{path}`, `{owner}`, `{repo}` (each path segment percent-encoded) and rejects anything
+that isn't http(s). The scanner itself knows nothing about portals: `ipc/repos.js` decorates every
+remote it sends to the renderer with `host`, `webUrl` and `portalId`, and re-decorates the cache in
+place when only the portals change. `open:remote(repoPath, remoteName)` recomputes the URL from
+`git remote get-url` in the main process before calling `shell.openExternal()`, so the renderer
+never supplies a URL to open.
+
+Favicons (`electron/lib/favicon.js`) are fetched only from the Settings screen's **Fetch icon**
+button: `/favicon.ico` first, then the `<link rel="icon">` tags of the homepage, https only,
+200 KB cap, and the bytes are sniffed — not the Content-Type — before being stored as a `data:`
+URL in the portal entry. The renderer's CSP (`img-src 'self' data:`) needs no change for that.
 
 ## Known dead code
 

@@ -32,11 +32,13 @@ npm run dev                  # terminal 2 — Electron, loads the dev server URL
 `npm start` (after `npm run build`) runs the built frontend with no dev server at all — one
 process, nothing listening on any port.
 
-First run creates `~/.repocafe/config.json` and `~/.repocafe/db.pdb`. Config is loaded once
-when the app starts — restart after editing `config.json`. `scanRoot` (default `~/code`) is the
-directory scanned for repos.
+First run creates `~/.repocafe/config.json` and `~/.repocafe/db.pdb`. The Settings screen edits
+`scanRoots` (default `["~/code"]`), `ignoredFolders`, `openWith` and `portals` and applies them
+immediately; the other keys are file-only and need a restart. App code reads config through
+`getConfig()` (live), never `loadConfig()` (disk).
 
-There's no test suite. Verification for anything git/session-related has consistently meant: real
+Unit and integration tests run with `npm test` (see below). On top of that, verification for
+anything git/session/UI-related has consistently meant: real
 local git fixture repos under `/tmp/`, driving a real Electron window via Playwright's
 `_electron.launch()` (under `xvfb-run -a` in a headless sandbox) and calling `window.repocafe.*`
 directly through `page.evaluate()` to exercise IPC handlers, `pgrep -af` to confirm an actual OS
@@ -53,16 +55,21 @@ electron/
   main.js                 App/window lifecycle, registers IPC handlers, kills sessions on quit
   preload.cjs              contextBridge surface — the only API the renderer can reach (CommonJS
                             deliberately, unlike everything else here — see its own header comment)
-  config.js                 ~/.repocafe/config.json load/defaults/merge
+  config.js                 ~/.repocafe/config.json load/defaults/merge, getConfig()/saveConfig()
   ipc/index.js               Registers every ipcMain handler
   ipc/repos.js                repos:list/scan/patch/runAction + namespaces/stacks/config reads
   ipc/sessions.js             session:getReplay/stop/restartStep/close + broadcasts session:status/line
+  ipc/settings.js             settings:get/save/pickFolder, portals:fetchIcon, open:repo/remote
   lib/db.js                   pocket-db store — repo metadata + per-action step overrides
   lib/git-scanner.js          Repo discovery, git status/remotes/tags, per-path bucketing
   lib/actions.js              Resolves a repo's step list for test/build/deploy/start
   lib/session-manager.js      Spawns/streams/kills session processes (test/build/deploy/start)
   lib/cache.js                 In-memory TTL cache for the scan result
   lib/patch-validation.js      Shared PATCH-body validation used by ipc/repos.js
+  lib/settings-validation.js   Validation for settings:save (roots, commands, portal templates)
+  lib/openers.js               Command-line splitting + shell-less launch for "open in…"
+  lib/portals.js               Remote URL parsing, host → portal matching, web URL templates
+  lib/favicon.js               On-demand favicon fetch → data: URL (the one non-git request)
 
 test/
   helpers/                    Temp REPOCAFE_HOME + real-git-repo fixtures
@@ -70,7 +77,9 @@ test/
   integration/                Scanner tests against real git repos — see test/README.md
 
 frontend/src/
-  App.vue                     Sidebar nav, repo list, terminal panel host, session pill
+  App.vue                     Sidebar nav, repo list + filter, Settings view host, ⌘K, toasts
+  components/SettingsView.vue  Folders to scan, open-with commands, git portals
+  components/CommandPalette.vue ⌘K repo switcher (↵ editor, ⌘↵ terminal, ⇧↵ files, ⌥↵ web)
   components/RepoCard.vue      One repo row — status, path chips, tag, actions
   components/RepoEditModal.vue Rail-nav edit modal (About/Paths/Remotes/Test/Build/Deploy/Start)
   components/StepListEditor.vue  Editor for one action's step list, used inside the modal
@@ -79,6 +88,8 @@ frontend/src/
   composables/useRepos.js      Repo list state, patch, scan — calls window.repocafe.*
   composables/useSession.js    Session state, IPC event subscriptions, start/stop/restart/close
   composables/useActions.js    Transient push/fetch action runner (not sessions)
+  composables/useSettings.js   Settings state, open-in actions, toast notices
+  lib/fuzzy.js                 Subsequence matcher used by the palette
 ```
 
 `docs/actions.md` — the six-action taxonomy, step-list resolution chain, and the full session
@@ -113,6 +124,12 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
 - **Sessions are main-process-owned**: closing/reloading the window doesn't stop anything running —
   only quitting the app does (see `electron/main.js`'s `before-quit` handler). Only one session can
   run at a time, globally, across every repo — not per-repo. See `docs/actions.md` for why.
+- **Nothing the renderer sends is run or opened as-is**: `open:repo` takes a known repo path and
+  one of three fixed targets; `open:remote` takes a remote *name* and recomputes the URL from git.
+  Commands and URL templates only come from `config.json`, through `settings-validation.js`. Keep
+  it that way when adding a button.
+- **Reactive objects can't cross IPC**: Vue's proxies fail structured clone ("An object could not
+  be cloned"). Send plain data (`SettingsView.vue` JSON-round-trips its draft before saving).
 - **The renderer is locked down deliberately**: `hardenContents()` in `electron/main.js` denies
   `window.open`, off-page navigation and `<webview>`, every browser permission request is denied,
   and `frontend/index.html` carries a `default-src 'none'` CSP. None of it is load-bearing for a
@@ -143,7 +160,8 @@ verified `.app`/`.zip` for macOS arm64 (`npm run dist:mac`), plus configured-but
 target specifically needs to build on an actual macOS host (it shells out to `sips`); everything
 else is cross-platform.
 
-Tests cover `patch-validation`, `cache`, `actions`, `db` and the scanner (`npm run test:coverage`
+Tests cover `patch-validation`, `settings-validation`, `cache`, `actions`, `db`, `config`,
+`portals`, `openers`, `favicon` and the scanner (multi-root included) (`npm run test:coverage`
 for the current numbers); `session-manager` and the IPC handlers are the notable gaps, listed in
 `test/README.md`. CI (`.github/workflows/ci.yml`) runs tests + a frontend build on every push;
 `.github/workflows/release.yml` builds and attaches the three platform installers on a `v*` tag.

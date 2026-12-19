@@ -1,9 +1,13 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import RepoCard from './components/RepoCard.vue';
 import TerminalPanel from './components/TerminalPanel.vue';
+import SettingsView from './components/SettingsView.vue';
+import CommandPalette from './components/CommandPalette.vue';
+import Icon from './components/Icon.vue';
 import { useRepos } from './composables/useRepos.js';
 import { useSession } from './composables/useSession.js';
+import { useSettings } from './composables/useSettings.js';
 import { daysSince } from './lib/relativeTime.js';
 
 const {
@@ -21,6 +25,11 @@ const {
   fetchStacks,
 } = useRepos();
 const { session, panelOpen, panelWidth, connect: connectSession } = useSession();
+const { settings, notice, loadSettings } = useSettings();
+
+const paletteOpen = ref(false);
+const searchText = ref('');
+const searchInput = ref(null);
 
 // The panel is fixed-position (so it can stay full-height and float above scrolling content —
 // see TerminalPanel.vue) which means nothing reserves space for it automatically; without this,
@@ -47,8 +56,9 @@ function openSessionPanel() {
   if (session.value) panelOpen.value = true;
 }
 
-// A filter is either one of the built-in views, or a specific namespace.
-const activeFilter = ref({ type: 'view', key: 'all' }); // { type: 'view'|'namespace', key: string }
+// A filter is one of the built-in views, a namespace, or one scan folder — or the Settings screen.
+const activeFilter = ref({ type: 'view', key: 'all' }); // { type: 'view'|'namespace'|'root'|'settings', key }
+const showingSettings = computed(() => activeFilter.value.type === 'settings');
 const sortBy = ref('priority'); // 'priority' | 'recent'
 
 const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, archived: 4 };
@@ -68,6 +78,27 @@ function selectNamespace(ns) {
   activeFilter.value = { type: 'namespace', key: ns };
 }
 
+function selectRoot(root) {
+  activeFilter.value = { type: 'root', key: root };
+}
+
+function openSettings() {
+  activeFilter.value = { type: 'settings', key: 'settings' };
+}
+
+// Scan folders, shown in the sidebar only once there's more than one to tell apart.
+const scanRoots = computed(() => (settings.value?.scanRoots ?? []).map((r) => r.path));
+
+function rootLabel(root) {
+  return root.split(/[\\/]/).filter(Boolean).pop() || root;
+}
+
+const rootCounts = computed(() => {
+  const counts = {};
+  for (const r of repos.value) counts[r.root] = (counts[r.root] ?? 0) + 1;
+  return counts;
+});
+
 function repoNamespace(r) {
   return r.namespace || 'default';
 }
@@ -83,12 +114,18 @@ const namespaceCounts = computed(() => {
 });
 
 const sectionCopy = computed(() => {
+  if (activeFilter.value.type === 'settings') {
+    return { title: 'Settings', desc: 'Where RepoCafé looks for repositories, and how it opens them.' };
+  }
+  if (activeFilter.value.type === 'root') {
+    return { title: rootLabel(activeFilter.value.key), desc: activeFilter.value.key };
+  }
   if (activeFilter.value.type === 'namespace') {
     const ns = activeFilter.value.key;
     return { title: ns, desc: `Repos in the "${ns}" namespace.` };
   }
   return {
-    all: { title: 'All repos', desc: 'Every repository under your scan root.' },
+    all: { title: 'All repos', desc: 'Every repository under your scan folders.' },
     attention: {
       title: 'Needs attention',
       desc: 'Uncommitted work and unpushed commits, oldest first.',
@@ -102,12 +139,23 @@ const filteredRepos = computed(() => {
   let list = repos.value;
   if (activeFilter.value.type === 'namespace') {
     list = list.filter((r) => repoNamespace(r) === activeFilter.value.key);
+  } else if (activeFilter.value.type === 'root') {
+    list = list.filter((r) => r.root === activeFilter.value.key);
   } else if (activeFilter.value.key === 'attention') {
     list = list.filter((r) => r.hasUncommitted || r.aheadCount > 0);
   } else if (activeFilter.value.key === 'cold') {
     list = list.filter((r) => daysSince(r.lastCommitDate) > 60);
   } else if (activeFilter.value.key === 'notes') {
     list = list.filter((r) => r.notes && r.notes.trim().length > 0);
+  }
+
+  const needle = searchText.value.trim().toLowerCase();
+  if (needle) {
+    list = list.filter((r) =>
+      [r.name, r.relativePath, r.namespace, r.branch, r.notes].some((f) =>
+        f?.toLowerCase().includes(needle)
+      )
+    );
   }
 
   return [...list].sort((a, b) => {
@@ -126,12 +174,43 @@ const lastScanLabel = computed(() => {
   return lastScannedAt.value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 });
 
+function onPaletteCommand(key) {
+  if (key === 'scan') scanNow();
+  else if (key === 'settings') openSettings();
+}
+
+function isTyping(target) {
+  return target?.closest?.('input, textarea, select, [contenteditable="true"]');
+}
+
+// ⌘K / Ctrl+K opens the palette from anywhere; "/" jumps to the list filter.
+function onGlobalKeydown(e) {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    paletteOpen.value = !paletteOpen.value;
+  } else if (e.key === '/' && !isTyping(e.target) && !paletteOpen.value && !showingSettings.value) {
+    e.preventDefault();
+    searchInput.value?.focus();
+  }
+}
+
+function onSearchKeydown(e) {
+  if (e.key === 'Escape') {
+    searchText.value = '';
+    e.target.blur();
+  }
+}
+
 onMounted(() => {
   fetchRepos();
   fetchNamespaces();
   fetchStacks();
+  loadSettings();
   connectSession();
+  window.addEventListener('keydown', onGlobalKeydown);
 });
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
 </script>
 
 <template>
@@ -181,7 +260,37 @@ onMounted(() => {
         </nav>
       </div>
 
+      <div v-if="scanRoots.length > 1" class="nav-section">
+        <span class="nav-section-label">Folders</span>
+        <nav class="nav">
+          <button
+            v-for="root in scanRoots"
+            :key="root"
+            class="nav-item"
+            :class="{ active: activeFilter.type === 'root' && activeFilter.key === root }"
+            :title="root"
+            @click="selectRoot(root)"
+          >
+            {{ rootLabel(root) }}
+            <span class="nav-count">{{ rootCounts[root] ?? 0 }}</span>
+          </button>
+        </nav>
+      </div>
+
       <div class="sidebar-footer">
+        <button class="palette-btn" title="Open a repo (⌘K)" @click="paletteOpen = true">
+          <Icon name="search" />
+          <span>Open a repo…</span>
+          <kbd>{{ settings?.platform === 'darwin' ? '⌘K' : 'Ctrl K' }}</kbd>
+        </button>
+        <button
+          class="settings-btn"
+          :class="{ active: showingSettings }"
+          @click="openSettings"
+        >
+          <Icon name="gear" />
+          <span>Settings</span>
+        </button>
         <button
           class="session-pill"
           :class="session ? session.status : 'idle'"
@@ -203,24 +312,56 @@ onMounted(() => {
     <main class="content" :style="contentStyle">
       <div class="content-header">
         <span class="content-title">{{ sectionCopy.title }}</span>
-        <label class="sort-select">
-          Sorted by
-          <select v-model="sortBy">
-            <option value="priority">priority</option>
-            <option value="recent">last commit</option>
-          </select>
-        </label>
+        <template v-if="!showingSettings">
+          <label class="search-box">
+            <Icon name="search" class="search-icon" />
+            <input
+              ref="searchInput"
+              v-model="searchText"
+              placeholder="Filter…"
+              spellcheck="false"
+              @keydown="onSearchKeydown"
+            />
+            <kbd v-if="!searchText">/</kbd>
+            <button v-else class="search-clear" title="Clear" @click="searchText = ''">
+              <Icon name="close" />
+            </button>
+          </label>
+          <label class="sort-select">
+            Sorted by
+            <select v-model="sortBy">
+              <option value="priority">priority</option>
+              <option value="recent">last commit</option>
+            </select>
+          </label>
+        </template>
       </div>
       <p class="content-desc">{{ sectionCopy.desc }}</p>
 
-      <p v-if="error" class="error-banner">{{ error }}</p>
-      <p v-else-if="loading" class="empty-state">Loading repos…</p>
-      <p v-else-if="filteredRepos.length === 0" class="empty-state">Nothing here.</p>
+      <SettingsView v-if="showingSettings" />
 
-      <div v-else class="repo-list">
-        <RepoCard v-for="repo in filteredRepos" :key="repo.path" :repo="repo" />
-      </div>
+      <template v-else>
+        <p v-if="error" class="error-banner">{{ error }}</p>
+        <p v-else-if="loading" class="empty-state">Loading repos…</p>
+        <div v-else-if="repos.length === 0 && !scanning" class="first-run">
+          <p>No git repositories found in your scan folders.</p>
+          <button class="first-run-btn" @click="openSettings">Choose folders to scan</button>
+        </div>
+        <p v-else-if="filteredRepos.length === 0" class="empty-state">
+          {{ searchText ? `No repo matches “${searchText}”.` : 'Nothing here.' }}
+        </p>
+
+        <div v-else class="repo-list">
+          <RepoCard v-for="repo in filteredRepos" :key="repo.path" :repo="repo" />
+        </div>
+      </template>
     </main>
+
+    <CommandPalette v-model="paletteOpen" @command="onPaletteCommand" />
+
+    <Transition name="toast">
+      <div v-if="notice" class="toast" :class="notice.tone">{{ notice.text }}</div>
+    </Transition>
   </div>
 </template>
 
@@ -375,6 +516,41 @@ onMounted(() => {
   background: var(--sidebar-muted);
 }
 
+.palette-btn,
+.settings-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 12.5px var(--font-sans);
+  color: var(--sidebar-muted);
+  background: none;
+  border: none;
+  border-radius: 7px;
+  padding: 7px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.palette-btn span,
+.settings-btn span {
+  flex: 1;
+}
+
+.palette-btn:hover,
+.settings-btn:hover,
+.settings-btn.active {
+  color: var(--sidebar-text);
+  background: rgba(244, 240, 232, 0.1);
+}
+
+.palette-btn kbd {
+  font: 500 10.5px var(--font-sans);
+  color: var(--sidebar-muted);
+  border: 1px solid rgba(244, 240, 232, 0.18);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
 .last-scan {
   font: 400 11.5px var(--font-sans);
   color: #8a7a63;
@@ -436,6 +612,107 @@ onMounted(() => {
 .content-title {
   font: 400 26px var(--font-serif);
   color: var(--ink);
+}
+
+.search-box {
+  margin-left: auto;
+  margin-right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 240px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  background: var(--card-bg);
+  cursor: text;
+}
+
+.search-box:focus-within {
+  border-color: var(--accent);
+}
+
+.search-icon {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: 400 13px var(--font-sans);
+  color: var(--ink);
+}
+
+.search-box kbd {
+  font: 500 10.5px var(--font-sans);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+
+.search-clear {
+  display: inline-flex;
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+  font-size: 11px;
+}
+
+.first-run {
+  padding: 30px 0;
+  font: 400 14px var(--font-sans);
+  color: var(--body-text);
+}
+
+.first-run p {
+  margin: 0 0 12px;
+}
+
+.first-run-btn {
+  font: 600 12.5px var(--font-sans);
+  background: var(--sidebar-bg);
+  color: var(--sidebar-text);
+  border: none;
+  border-radius: 7px;
+  padding: 9px 14px;
+  cursor: pointer;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 70;
+  max-width: 560px;
+  font: 500 13px var(--font-sans);
+  color: var(--sidebar-text);
+  background: var(--sidebar-bg);
+  border-radius: 8px;
+  padding: 10px 16px;
+  box-shadow: 0 10px 30px rgba(45, 32, 22, 0.3);
+}
+
+.toast.error {
+  background: var(--critical);
+}
+
+.toast-enter-active,
+.toast-leave-active {
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.toast-enter-from,
+.toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 8px);
 }
 
 .sort-select {

@@ -10,7 +10,11 @@ defineProps({
   name: {
     type: String,
     required: true,
-    validator: (v) => ['edit', 'zap', 'branch', 'tag', 'stack'].includes(v),
+    validator: (v) =>
+      [
+        'edit', 'zap', 'branch', 'tag', 'stack',
+        'code', 'terminal', 'folder', 'globe', 'gear', 'search', 'plus', 'close',
+      ].includes(v),
   },
 });
 </script>
@@ -82,6 +86,51 @@ defineProps({
         stroke-linejoin="round"
         stroke-linecap="round"
       />
+    </template>
+    <template v-else-if="name === 'code'">
+      <path d="M5.5 4 1.8 8 5.5 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M10.5 4 14.2 8 10.5 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M9.2 2.8 6.8 13.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'terminal'">
+      <path d="M2 3H14V13H2Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+      <path d="M4.5 6.2 6.8 8 4.5 9.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M8.3 10.2H11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'folder'">
+      <path d="M1.8 3.5H6.2L7.6 5H14.2V12.8H1.8Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+    </template>
+
+    <template v-else-if="name === 'globe'">
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3" />
+      <path d="M2 8H14" stroke="currentColor" stroke-width="1.2" />
+      <path d="M8 2C5.8 4.2 5.8 11.8 8 14C10.2 11.8 10.2 4.2 8 2Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+    </template>
+
+    <template v-else-if="name === 'gear'">
+      <circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.3" />
+      <path
+        d="M8 1.5V3.3M8 12.7V14.5M1.5 8H3.3M12.7 8H14.5M3.4 3.4 4.7 4.7M11.3 11.3 12.6 12.6M3.4 12.6 4.7 11.3M11.3 4.7 12.6 3.4"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+      />
+      <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3" />
+    </template>
+
+    <template v-else-if="name === 'search'">
+      <circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4" />
+      <path d="M10.2 10.2 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'plus'">
+      <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'close'">
+      <path d="M4 4 12 12M12 4 4 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
     </template>
   </svg>
 </template>
