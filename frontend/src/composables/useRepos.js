@@ -90,6 +90,12 @@ async function updateRepo(repoPath, patch) {
 function applyActionResult(repoPath, result) {
   const idx = repos.value.findIndex((r) => r.path === repoPath);
   if (idx === -1) return;
+  // push/fetch/pull return the repo's whole refreshed status — branch, last commit, ahead/behind,
+  // at-risk work — so everything on the row follows, not just the remotes.
+  if (result.status) {
+    repos.value[idx] = { ...repos.value[idx], ...result.status };
+    return;
+  }
   const { remotes, needsPush, pathStatuses, actions } = result;
   const patch = {};
   if (remotes !== undefined) patch.remotes = remotes;
@@ -103,6 +109,8 @@ function applyActionResult(repoPath, result) {
 const needsAttentionCount = computed(
   () => repos.value.filter((r) => r.hasUncommitted || r.aheadCount > 0).length
 );
+
+const atRiskCount = computed(() => repos.value.filter((r) => r.atRisk?.any).length);
 
 const goneColdCount = computed(
   () =>
@@ -126,6 +134,7 @@ export function useRepos() {
     stacks,
     needsAttentionCount,
     goneColdCount,
+    atRiskCount,
     fetchRepos,
     scanNow,
     updateRepo,

@@ -6,9 +6,9 @@
 export const VALID_PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
 // The four actions every repo knows about. Any other name matching ACTION_NAME_PATTERN is a
 // custom action (pack, bench, lint…) and is just as overridable. push/fetch are built-in and have
-// no user-provided command at all, so they can never be used as a name.
+// no user-provided command at all, so they can never be used as a name — nor can pull.
 export const OVERRIDABLE_ACTIONS = ['test', 'build', 'deploy', 'start'];
-export const RESERVED_ACTIONS = ['push', 'fetch'];
+export const RESERVED_ACTIONS = ['push', 'fetch', 'pull', 'fast-forward'];
 export const ACTION_NAME_PATTERN = /^[a-z][a-z0-9-]{0,23}$/;
 const MAX_ACTIONS = 20;
 
@@ -159,7 +159,7 @@ export function validateRepoPatch(body) {
     for (const [key, steps] of Object.entries(actionOverrides)) {
       if (!isValidActionName(key)) {
         return {
-          error: `invalid action name "${key}" — lowercase letters, digits and dashes, starting with a letter (push and fetch are built in)`,
+          error: `invalid action name "${key}" — lowercase letters, digits and dashes, starting with a letter (push, fetch and pull are built in)`,
         };
       }
       if (!Array.isArray(steps)) {

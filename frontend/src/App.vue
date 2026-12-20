@@ -5,6 +5,7 @@ import TerminalPanel from './components/TerminalPanel.vue';
 import SettingsView from './components/SettingsView.vue';
 import CommandPalette from './components/CommandPalette.vue';
 import TrustDialog from './components/TrustDialog.vue';
+import BulkActions from './components/BulkActions.vue';
 import Icon from './components/Icon.vue';
 import { useRepos } from './composables/useRepos.js';
 import { useSession } from './composables/useSession.js';
@@ -20,6 +21,7 @@ const {
   namespaces,
   needsAttentionCount,
   goneColdCount,
+  atRiskCount,
   fetchRepos,
   scanNow,
   fetchNamespaces,
@@ -67,6 +69,7 @@ const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, archived: 4 };
 const NAV_ITEMS = [
   { key: 'all', label: 'All repos' },
   { key: 'attention', label: 'Needs attention' },
+  { key: 'risk', label: 'At risk' },
   { key: 'cold', label: 'Gone cold' },
   { key: 'notes', label: 'Notes' },
 ];
@@ -132,6 +135,10 @@ const sectionCopy = computed(() => {
       desc: 'Uncommitted work and unpushed commits, oldest first.',
     },
     cold: { title: 'Gone cold', desc: 'Repos with no commits in over two months.' },
+    risk: {
+      title: 'At risk',
+      desc: 'Work that exists only on this machine: uncommitted changes, branches on no remote, stashes, repos with no remote at all.',
+    },
     notes: { title: 'Notes', desc: 'Repos you left yourself a reminder on.' },
   }[activeFilter.value.key];
 });
@@ -144,6 +151,8 @@ const filteredRepos = computed(() => {
     list = list.filter((r) => r.root === activeFilter.value.key);
   } else if (activeFilter.value.key === 'attention') {
     list = list.filter((r) => r.hasUncommitted || r.aheadCount > 0);
+  } else if (activeFilter.value.key === 'risk') {
+    list = list.filter((r) => r.atRisk?.any);
   } else if (activeFilter.value.key === 'cold') {
     list = list.filter((r) => daysSince(r.lastCommitDate) > 60);
   } else if (activeFilter.value.key === 'notes') {
@@ -239,6 +248,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
                 ? needsAttentionCount
                 : item.key === 'cold'
                 ? goneColdCount
+                : item.key === 'risk'
+                ? atRiskCount
                 : repos.filter((r) => r.notes?.trim()).length
             }}
           </span>
@@ -314,6 +325,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
       <div class="content-header">
         <span class="content-title">{{ sectionCopy.title }}</span>
         <template v-if="!showingSettings">
+          <BulkActions
+            :repos="filteredRepos"
+            :scope-all="activeFilter.type === 'view' && activeFilter.key === 'all' && !searchText.trim()"
+          />
           <label class="search-box">
             <Icon name="search" class="search-icon" />
             <input
@@ -353,7 +368,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
         </p>
 
         <div v-else class="repo-list">
-          <RepoCard v-for="repo in filteredRepos" :key="repo.path" :repo="repo" />
+          <RepoCard
+            v-for="repo in filteredRepos"
+            :key="repo.path"
+            :repo="repo"
+            :show-risk="activeFilter.type === 'view' && activeFilter.key === 'risk'"
+          />
         </div>
       </template>
     </main>
@@ -617,7 +637,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
 }
 
 .search-box {
-  margin-left: auto;
   margin-right: 18px;
   display: flex;
   align-items: center;

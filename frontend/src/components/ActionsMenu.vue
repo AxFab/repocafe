@@ -15,7 +15,7 @@ const { startAction, lastError } = useSession();
 
 // Everything except the two built-ins is a session action: test/build/deploy/start and any custom
 // action (pack, bench…) the repo defines.
-const BUILTIN_KEYS = ['push', 'fetch'];
+const BUILTIN_KEYS = ['push', 'fetch', 'pull'];
 const isSessionAction = (key) => !BUILTIN_KEYS.includes(key);
 
 const open = ref(false);
@@ -40,9 +40,15 @@ const items = computed(() => {
       label: key.charAt(0).toUpperCase() + key.slice(1),
       fromRepo: props.repo.actionSources?.[key] === 'repo',
     }));
+  // Pull (fast-forward only) is offered once the branch has an upstream to pull from.
+  const behind = props.repo.upstreamBehind;
+  const pull = props.repo.upstream
+    ? [{ key: 'pull', label: behind > 0 ? `Pull ↓${behind} (fast-forward)` : 'Pull (fast-forward)', builtin: true }]
+    : [];
   return [
     { key: 'push', label: 'Push', builtin: true },
     { key: 'fetch', label: 'Fetch remotes', builtin: true },
+    ...pull,
     ...configured,
   ];
 });

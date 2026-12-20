@@ -3,12 +3,14 @@ import { computed, ref } from 'vue';
 import ActionsMenu from './ActionsMenu.vue';
 import Icon from './Icon.vue';
 import RepoEditModal from './RepoEditModal.vue';
+import RiskDetails from './RiskDetails.vue';
 import { useRepos } from '../composables/useRepos.js';
 import { useSettings } from '../composables/useSettings.js';
 import { relativeTime, daysSince } from '../lib/relativeTime.js';
 
 const props = defineProps({
   repo: { type: Object, required: true },
+  showRisk: { type: Boolean, default: false }, // the "At risk" view lists what's only on this machine
 });
 
 const { updateRepo, namespaces, stacks, error } = useRepos();
@@ -66,13 +68,17 @@ const statusLine = computed(() => {
   const commitBit = r.lastCommitMessage
     ? `"${r.lastCommitMessage}", ${relativeTime(r.lastCommitDate)}`
     : 'no commits yet';
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-  if (r.hasUncommitted) {
-    const aheadBit = r.aheadCount > 0 ? `, ${r.aheadCount} commit${r.aheadCount === 1 ? '' : 's'} ahead` : '';
-    return `${r.changedFiles} uncommitted file${r.changedFiles === 1 ? '' : 's'}${aheadBit} · ${commitBit}`;
-  }
-  if (isStale.value) return `Stale · ${commitBit}`;
-  return `Clean · ${commitBit}`;
+  const lead = r.hasUncommitted
+    ? `${plural(r.changedFiles, 'uncommitted file')}`
+    : isStale.value
+      ? 'Stale'
+      : 'Clean';
+  const sync = [];
+  if (r.aheadCount > 0) sync.push(`${plural(r.aheadCount, 'commit')} ahead`);
+  // behind is shown as the ↓N chip next to this line
+  return [lead + (sync.length ? `, ${sync.join(', ')}` : ''), commitBit].join(' · ');
 });
 
 // Rubber-stamp status badge (design direction 1b) — a bordered, colored label instead of
@@ -147,7 +153,11 @@ async function onSaveEdit(patch) {
           :title="`${repo.repoConfig.error} — ignored until fixed; this machine's settings are used meanwhile.`"
         >.repocafe.json invalid</span>
       </span>
-      <span class="repo-status">{{ statusLine }}</span>
+      <span class="repo-status">
+        {{ statusLine }}
+        <span v-if="repo.behindCount > 0" class="behind-chip" :title="`${repo.behindCount} commit(s) to pull`">↓{{ repo.behindCount }}</span>
+      </span>
+      <RiskDetails v-if="showRisk && repo.atRisk?.any" :risk="repo.atRisk" />
 
       <span v-if="repo.pathStatuses?.length" class="path-statuses">
         <span
@@ -321,6 +331,15 @@ async function onSaveEdit(patch) {
   color: var(--critical);
   border-bottom: 1px dotted currentColor;
   cursor: help;
+}
+
+.behind-chip {
+  margin-left: 6px;
+  font: 600 11px var(--font-sans);
+  color: var(--accent);
+  background: rgba(179, 146, 104, 0.14);
+  border-radius: 999px;
+  padding: 1px 7px;
 }
 
 .repo-status {

@@ -48,10 +48,13 @@ mechanism — not two separate systems.
 
 ## Custom actions
 
+(Built-ins: `push`, `fetch` and `pull` — fast-forward only, see docs/architecture.md — plus
+`fast-forward`, the no-network pull the bulk **Pull** uses. All four names are reserved.)
+
 Besides test/build/deploy/start, a repo can define any action it needs — `pack`, `bench`, `lint`,
 `e2e`… — from the edit modal (**+ New action**) or its `.repocafe.json`. A name is lowercase
 letters, digits and dashes, starting with a letter, 24 characters max (`isValidActionName()` in
-`electron/lib/patch-validation.js`); `push` and `fetch` are reserved; 20 actions per repo at most.
+`electron/lib/patch-validation.js`); `push`, `fetch`, `pull` and `fast-forward` are reserved; 20 actions per repo at most.
 Custom actions run serially, fail-fast, like test/build/deploy — only `start` is parallel
 (`actionMode()` in `electron/lib/actions.js`). They never have a stack default. The menu lists the
 built-ins first, then custom actions in the order the file, then the database, defines them.

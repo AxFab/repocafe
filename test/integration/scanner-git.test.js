@@ -226,3 +226,161 @@ describe('scan — .repocafe.json', { skip }, () => {
     assert.equal(r.actionSources.test, 'local');
   });
 });
+
+const { fastForwardBlocker, fastForwardAndRefresh, pullAndRefresh } = scanner;
+
+/** A second clone of `bare`, to make commits "elsewhere" and push them. */
+function otherClone(bare, name) {
+  const dir = path.join(root, name);
+  git(root, 'clone', '-q', bare, dir);
+  return dir;
+}
+
+function commit(repo, file, msg = file) {
+  writeFileSync(path.join(repo, file), `${msg}\n`);
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', msg);
+}
+
+describe('at risk — work that exists only on this machine', { skip }, () => {
+  test('a clean repo whose branches are all pushed is not at risk, and costs nothing extra', async () => {
+    const repo = createRepo(root, 'safe');
+    withOrigin(repo);
+    git(repo, 'branch', '-q', '--set-upstream-to=origin/main');
+    const before = gitLimiter.stats.started;
+    const r = await recomputeRepoStatus(repo, ['/'], [], {}, stackDefaults);
+    assert.equal(gitLimiter.stats.started - before, 3);
+    assert.equal(r.atRisk.any, false);
+    assert.deepEqual(r.atRisk.branches, []);
+  });
+
+  test('an unpushed branch other than the current one is reported, a pushed one without upstream is not', async () => {
+    const repo = createRepo(root, 'side-branches');
+    withOrigin(repo);
+    git(repo, 'branch', '-q', '--set-upstream-to=origin/main');
+    git(repo, 'checkout', '-q', '-b', 'experiment');
+    commit(repo, 'exp.txt');
+    git(repo, 'checkout', '-q', '-b', 'published', 'main');
+    commit(repo, 'pub.txt');
+    git(repo, 'push', '-q', 'origin', 'published'); // pushed, but no upstream configured
+    git(repo, 'fetch', '-q', 'origin');
+    git(repo, 'checkout', '-q', 'main');
+    const r = await scanOne(repo);
+    assert.deepEqual(r.atRisk.branches.map((b) => b.name), ['experiment']);
+    assert.equal(r.atRisk.branches[0].ahead, null, 'never pushed');
+    assert.equal(r.atRisk.branches[0].current, false);
+    assert.equal(r.needsPush, false, 'the current branch itself is fine — that is exactly what was missed before');
+    assert.equal(r.atRisk.any, true);
+  });
+
+  test('a branch ahead of its upstream counts its commits; one pushed to a mirror is safe', async () => {
+    const repo = createRepo(root, 'ahead-or-mirrored');
+    withOrigin(repo);
+    git(repo, 'branch', '-q', '--set-upstream-to=origin/main');
+    withOrigin(repo, 'mirror');
+    commit(repo, 'one.txt');
+    commit(repo, 'two.txt');
+    git(repo, 'checkout', '-q', '-b', 'mirrored', 'origin/main'); // not containing main's 2 commits
+    commit(repo, 'three.txt');
+    git(repo, 'push', '-q', 'mirror', 'mirrored');
+    git(repo, 'fetch', '-q', 'mirror');
+    git(repo, 'checkout', '-q', 'main');
+    const r = await scanOne(repo);
+    const byName = Object.fromEntries(r.atRisk.branches.map((b) => [b.name, b]));
+    assert.equal(byName.main.ahead, 2);
+    assert.equal(byName.main.current, true);
+    assert.equal(byName.mirrored, undefined, 'on the mirror, so not only here');
+  });
+
+  test('stashes are listed with their message', async () => {
+    const repo = createRepo(root, 'stashed');
+    withOrigin(repo);
+    writeFileSync(path.join(repo, 'README.md'), 'wip\n');
+    git(repo, 'stash', 'push', '-q', '-m', 'half-done refactor');
+    const r = await scanOne(repo);
+    assert.equal(r.atRisk.stashes.length, 1);
+    assert.equal(r.atRisk.stashes[0].ref, 'stash@{0}');
+    assert.match(r.atRisk.stashes[0].message, /half-done refactor/);
+    assert.equal(r.atRisk.uncommitted, 0);
+    assert.equal(r.atRisk.any, true);
+  });
+
+  test('a repo with no remote is at risk as a whole, every branch included', async () => {
+    const repo = createRepo(root, 'lonely');
+    git(repo, 'branch', 'other');
+    const r = await scanOne(repo);
+    assert.equal(r.atRisk.noRemote, true);
+    assert.deepEqual(r.atRisk.branches.map((b) => b.name).sort(), ['main', 'other']);
+  });
+});
+
+describe('pull — fast-forward only', { skip }, () => {
+  function behindRepo(name) {
+    const repo = createRepo(root, name);
+    const bare = withOrigin(repo);
+    git(repo, 'branch', '-q', '--set-upstream-to=origin/main');
+    const other = otherClone(bare, `${name}-elsewhere`);
+    commit(other, 'remote-change.txt');
+    git(other, 'push', '-q', 'origin', 'HEAD:main');
+    git(repo, 'fetch', '-q', 'origin');
+    return repo;
+  }
+
+  test('fastForwardBlocker explains every case', () => {
+    const base = { branch: 'main', upstream: 'origin/main', upstreamAhead: 0, upstreamBehind: 2, changedFiles: 0 };
+    assert.equal(fastForwardBlocker(base), null);
+    assert.equal(fastForwardBlocker({ ...base, branch: null }), 'detached');
+    assert.equal(fastForwardBlocker({ ...base, upstream: null }), 'no-upstream');
+    assert.equal(fastForwardBlocker({ ...base, upstreamBehind: null }), 'upstream-gone');
+    assert.equal(fastForwardBlocker({ ...base, upstreamBehind: 0 }), 'up-to-date');
+    assert.equal(fastForwardBlocker({ ...base, changedFiles: 1 }), 'dirty');
+    assert.equal(fastForwardBlocker({ ...base, upstreamAhead: 1 }), 'diverged');
+  });
+
+  test('the scan reports how far behind the upstream is', async () => {
+    const repo = behindRepo('behind');
+    const r = await scanOne(repo);
+    assert.equal(r.upstream, 'origin/main');
+    assert.equal(r.upstreamBehind, 1);
+    assert.equal(r.behindCount, 1);
+  });
+
+  test('a clean repo behind its upstream is fast-forwarded, without network', async () => {
+    const repo = behindRepo('ff-ok');
+    const { pullResult, upstreamBehind, lastCommitMessage } = await fastForwardAndRefresh(repo, ['/'], [], {}, stackDefaults);
+    assert.equal(pullResult.ok, true);
+    assert.equal(upstreamBehind, 0);
+    assert.equal(lastCommitMessage, 'remote-change.txt');
+  });
+
+  test('a dirty or diverged repo is left untouched', async () => {
+    const dirty = behindRepo('ff-dirty');
+    writeFileSync(path.join(dirty, 'README.md'), 'local edit\n');
+    const headBefore = git(dirty, 'rev-parse', 'HEAD');
+    const d = await fastForwardAndRefresh(dirty, ['/'], [], {}, stackDefaults);
+    assert.equal(d.pullResult.skipped, 'dirty');
+    assert.equal(git(dirty, 'rev-parse', 'HEAD'), headBefore);
+
+    const diverged = behindRepo('ff-diverged');
+    commit(diverged, 'local-only.txt');
+    const v = await fastForwardAndRefresh(diverged, ['/'], [], {}, stackDefaults);
+    assert.equal(v.pullResult.skipped, 'diverged');
+  });
+
+  test('the per-repo pull fetches and fast-forwards; with no upstream it explains why', async () => {
+    const repo = createRepo(root, 'pull-net');
+    const bare = withOrigin(repo);
+    git(repo, 'branch', '-q', '--set-upstream-to=origin/main');
+    const other = otherClone(bare, 'pull-net-elsewhere');
+    commit(other, 'fresh.txt');
+    git(other, 'push', '-q', 'origin', 'HEAD:main');
+    const r = await pullAndRefresh(repo, ['/'], [], {}, stackDefaults);
+    assert.equal(r.pullResult.ok, true, r.pullResult.stderr);
+    assert.equal(r.lastCommitMessage, 'fresh.txt');
+
+    const lone = createRepo(root, 'pull-no-upstream');
+    const n = await pullAndRefresh(lone, ['/'], [], {}, stackDefaults);
+    assert.equal(n.pullResult.ok, false);
+    assert.match(n.pullResult.stderr, /no upstream/);
+  });
+});

@@ -88,6 +88,10 @@ frontend/src/
   components/StepListEditor.vue  Editor for one action's step list, used inside the modal
   components/ActionsMenu.vue   Per-repo dropdown — push/fetch inline, sessions via useSession
   components/TrustDialog.vue   Approval of .repocafe.json commands before they first run
+  components/RiskDetails.vue   Per-repo "only on this machine" list for the At risk view
+  components/BulkActions.vue   Fetch all / Pull (fast-forward) over the listed repos, with a plan
+  composables/useBulk.js       Runs a bulk action 4 repos at a time, collects the report
+  lib/pull.js                  fastForwardBlocker() — renderer copy of the scanner's rule
   components/TerminalPanel.vue Right-docked session output panel (tabs/split, resizable)
   composables/useRepos.js      Repo list state, patch, scan — calls window.repocafe.*
   composables/useSession.js    Session state, IPC event subscriptions, start/stop/restart/close
@@ -131,6 +135,9 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
 - **A repo's `.repocafe.json` is repository content**: its commands only run once approved
   (hash-pinned, `trustedConfigHash`), and it's never overwritten when it doesn't parse. Any new
   way of reading commands from a repo must go through the same gate — see SECURITY.md.
+- **Bulk pull is fast-forward only and re-checked in the main process**: the renderer's plan is a
+  preview; `fastForwardAndRefresh()` re-reads the status and skips anything not strictly behind
+  with a clean tree. Never add a bulk operation that merges, rebases or discards.
 - **Every read-only git call in the scanner goes through `git()`** (and so through the limiter).
   Don't add an `execFile('git', …)` beside it, and don't call `gitLimiter` from inside a task that
   already holds a slot.
@@ -172,7 +179,8 @@ else is cross-platform.
 
 Tests cover `patch-validation`, `settings-validation`, `cache`, `actions`, `db`, `config`,
 `portals`, `openers`, `favicon`, `limit`, `repo-config` and the scanner (multi-root, porcelain v2
-parsing, git-process budget and concurrency cap, `.repocafe.json` precedence) (`npm run test:coverage`
+parsing, git-process budget and concurrency cap, `.repocafe.json` precedence, at-risk detection,
+fast-forward pull) (`npm run test:coverage`
 for the current numbers); `session-manager` and the IPC handlers are the notable gaps, listed in
 `test/README.md`. CI (`.github/workflows/ci.yml`) runs tests + a frontend build on every push;
 `.github/workflows/release.yml` builds and attaches the three platform installers on a `v*` tag.

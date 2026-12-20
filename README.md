@@ -108,6 +108,12 @@ per-platform build settings live in `build/` and the `"build"` key of `package.j
 - **⌘K / Ctrl+K** opens a palette: type a few letters of a repo's name or path, then ↵ for the
   editor, ⌘↵ / Ctrl+↵ for the terminal, ⇧↵ for the file manager, ⌥↵ / Alt+↵ for the web page.
 - **/** jumps to the filter box above the list (Esc clears it).
+- **At risk** lists what exists only on this machine: uncommitted changes, local branches that
+  are on no remote (not just the current one), stashes, and repos with no remote at all.
+- **Fetch all** fetches every repo in the current list; **Pull** then shows which clean repos are
+  behind their upstream and fast-forwards them — repos with local changes or local commits are
+  listed as skipped, never merged. Each repo's menu also has **Pull (fast-forward)**, and rows
+  show **↓N** when there are commits to pull.
 - With more than one scan folder, the sidebar lists them under **Folders**.
 - Besides test/build/deploy/start, a repo can have its own actions (`pack`, `bench`…): **+ New
   action** in its edit modal.

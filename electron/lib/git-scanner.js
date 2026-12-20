@@ -11,6 +11,9 @@
 // A remote branch is compared with HEAD by sha first: equal means 0/0 without a process, and the
 // upstream's counts come from status. Only a remote branch that differs and isn't the upstream
 // costs one more `git rev-list --left-right --count`. A detached HEAD costs one `git log -1`.
+// "At risk" (work that exists only on this machine) costs one more call only when a local branch
+// might not be on any remote (no upstream, upstream gone, or ahead), and one more when there are
+// stashes — see computeAtRisk().
 //
 // Every one of these goes through one shared limiter (GIT_CONCURRENCY processes at a time), so a
 // scan of hundreds of repos forks a bounded number of processes instead of all of them at once.
@@ -165,15 +168,19 @@ const REF_FORMAT = [
   '%(subject)',
 ].join('%00');
 
-/** Parses the for-each-ref output above into local branches, remote-branch shas and tag kinds. */
+/** Parses the for-each-ref output above into local branches, remote-branch shas, tag kinds and
+ *  whether there's a stash. */
 export function parseRefs(raw) {
   const branches = new Map(); // short name -> { sha, upstream, ahead, behind, gone, date, subject }
   const remoteRefs = new Map(); // 'origin/main' -> sha
   const tags = { annotated: 0, lightweight: 0 };
+  let hasStash = false;
   for (const line of (raw ?? '').split('\n')) {
     if (!line) continue;
     const [ref, sha, upstream, track, date, type, ...subject] = line.split('\0');
-    if (ref.startsWith('refs/tags/')) {
+    if (ref === 'refs/stash') {
+      hasStash = true;
+    } else if (ref.startsWith('refs/tags/')) {
       if (type === 'tag') tags.annotated++;
       else tags.lightweight++;
     } else if (ref.startsWith('refs/remotes/')) {
@@ -192,7 +199,7 @@ export function parseRefs(raw) {
       });
     }
   }
-  return { branches, remoteRefs, tags };
+  return { branches, remoteRefs, tags, hasStash };
 }
 
 /** `git remote -v` → [{ name, url }] in git's order, one per remote (its fetch URL). */
@@ -343,11 +350,11 @@ function computeNeedsPush(remotes) {
 async function readGitState(repoPath) {
   const [statusRaw, refsRaw, remotesRaw] = await Promise.all([
     git(['status', '--porcelain=v2', '--branch', '-z'], repoPath),
-    git(['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], repoPath),
+    git(['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags', 'refs/stash'], repoPath),
     git(['remote', '-v'], repoPath),
   ]);
   const status = parseStatusV2(statusRaw);
-  const { branches, remoteRefs, tags } = parseRefs(refsRaw);
+  const { branches, remoteRefs, tags, hasStash } = parseRefs(refsRaw);
   const lastTag = await computeLastTag(repoPath, tags);
   return {
     status,
@@ -359,7 +366,90 @@ async function readGitState(repoPath) {
     branches,
     remoteRefs,
     remotes: parseRemotes(remotesRaw),
+    hasStash,
     lastTag,
+  };
+}
+
+/** `git log --format=%D` decorations → local branch names (HEAD -> x counts as x). */
+function decoratedBranches(raw) {
+  const names = new Set();
+  for (const line of (raw ?? '').split('\n')) {
+    for (const part of line.split(', ')) {
+      const name = part.replace(/^HEAD -> /, '').trim();
+      if (name && name !== 'HEAD') names.add(name);
+    }
+  }
+  return names;
+}
+
+/** `git stash list --format=%gd%x00%ct%x00%gs` → [{ ref, date, message }]. */
+export function parseStashes(raw) {
+  return (raw ?? '')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [ref, ct, ...message] = line.split('\0');
+      return { ref, date: ct ? new Date(Number(ct) * 1000).toISOString() : null, message: message.join('\0') };
+    });
+}
+
+/**
+ * Work that exists only on this machine — what you'd lose with the disk:
+ *   uncommitted  changed or untracked files in the working tree
+ *   branches     local branches whose tip isn't on any remote (any branch, not just the current one)
+ *   stashes      every stash entry (stashes are never pushed)
+ *   noRemote     the repo has no remote at all, so every commit is only here
+ * A branch is checked against every remote-tracking ref (`--not --remotes`), so a branch pushed to
+ * a mirror but not to its upstream is not reported. Candidates are picked from for-each-ref for
+ * free (no upstream, upstream gone, or ahead); only when there is one does it cost a `git log`,
+ * which prints just the decorations of unpushed branch tips. `ahead` is the count against the
+ * upstream when there is one, null for a branch that was never pushed.
+ */
+async function computeAtRisk(repoPath, state, remotes, entries) {
+  const list = [...state.branches.entries()];
+  let unpushed = [];
+
+  if (remotes.length === 0) {
+    unpushed = list.map(([name]) => name);
+  } else if (list.some(([, b]) => !b.upstream || b.gone || b.ahead > 0)) {
+    const raw = await git(
+      [
+        'log',
+        '--branches',
+        '--not',
+        '--remotes',
+        '--simplify-by-decoration',
+        '--decorate-refs=refs/heads/',
+        '--format=%D',
+      ],
+      repoPath
+    );
+    const tips = decoratedBranches(raw);
+    unpushed = list.map(([name]) => name).filter((name) => tips.has(name));
+  }
+
+  const stashes = state.hasStash
+    ? parseStashes(await git(['stash', 'list', '--format=%gd%x00%ct%x00%gs'], repoPath))
+    : [];
+
+  const branches = unpushed.map((name) => {
+    const b = state.branches.get(name);
+    return {
+      name,
+      current: name === state.branch,
+      upstream: b.upstream,
+      gone: b.gone,
+      ahead: b.upstream && !b.gone ? b.ahead : null,
+    };
+  });
+
+  return {
+    uncommitted: entries.length,
+    branches,
+    stashes,
+    noRemote: remotes.length === 0,
+    any: entries.length > 0 || branches.length > 0 || stashes.length > 0 || remotes.length === 0,
   };
 }
 
@@ -388,12 +478,13 @@ async function computeStatus(repoPath, { trackedPaths, uncheckedRemotes, pathSta
   const effectiveStacks = fileOk && repoConfig.trackedPaths ? repoConfig.pathStacks ?? {} : pathStacks ?? {};
 
   const state = await readGitState(repoPath);
+  const entries = state.status.entries;
   const [remotes, lastCommit] = await Promise.all([
     computeRemotes(repoPath, state, uncheckedRemotes ?? []),
     lastCommitOf(repoPath, state),
   ]);
   const needsPush = computeNeedsPush(remotes);
-  const entries = state.status.entries;
+  const atRisk = await computeAtRisk(repoPath, state, remotes, entries);
   const pathStatuses = await computePathStatuses(repoPath, entries, needsPush, effectiveTracked, effectiveStacks);
   const { actions, sources, overrides } = resolveRepoActions(repoPath, pathStatuses, {
     stackDefaults,
@@ -417,6 +508,12 @@ async function computeStatus(repoPath, { trackedPaths, uncheckedRemotes, pathSta
     behindCount: upstreamRemote?.behind ?? 0,
     hasRemote: remotes.length > 0,
     hasUpstream: !!upstreamRemote,
+    // The branch's configured upstream, straight from git status — what `pull --ff-only` uses.
+    // upstreamAhead/Behind are null when there's no upstream or it's gone from the remote.
+    upstream: state.upstream,
+    upstreamAhead: state.ahead,
+    upstreamBehind: state.behind,
+    atRisk,
     needsPush,
     remotes,
     // Every local branch with what's at risk on it — the groundwork for a "not pushed anywhere"
@@ -491,6 +588,61 @@ export async function pushRemotesAndRefresh(repoPath, trackedPaths, uncheckedRem
   );
   const status = await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
   return { pushResults, ...status };
+}
+
+/**
+ * Why a repo can't be fast-forwarded to its upstream right now, or null if it can. Pure — the
+ * renderer has the same rule (frontend/src/lib/pull.js) to preview a bulk pull, and the main
+ * process re-checks against a fresh status before touching anything.
+ */
+export function fastForwardBlocker({ branch, upstream, upstreamAhead, upstreamBehind, changedFiles }) {
+  if (!branch) return 'detached';
+  if (!upstream) return 'no-upstream';
+  if (upstreamBehind === null || upstreamBehind === undefined) return 'upstream-gone';
+  if (upstreamBehind === 0) return 'up-to-date';
+  if (changedFiles > 0) return 'dirty';
+  if (upstreamAhead > 0) return 'diverged';
+  return null;
+}
+
+const NETWORK_TIMEOUT = 5 * 60 * 1000;
+
+async function runGitWrite(args, repoPath) {
+  try {
+    const { stdout, stderr } = await execFileAsync('git', args, { cwd: repoPath, timeout: NETWORK_TIMEOUT });
+    return { ok: true, stdout, stderr };
+  } catch (err) {
+    return { ok: false, stdout: err.stdout ?? '', stderr: err.stderr ?? err.message };
+  }
+}
+
+/**
+ * `git pull --ff-only` on the current branch's upstream — the per-repo Pull action. Git itself
+ * refuses anything that isn't a fast-forward, or that would overwrite local changes.
+ */
+export async function pullAndRefresh(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults) {
+  const before = parseStatusV2(await git(['status', '--porcelain=v2', '--branch', '-z'], repoPath));
+  let pullResult;
+  if (!before.head) pullResult = { ok: false, stdout: '', stderr: 'no branch checked out (detached HEAD) — nothing to pull' };
+  else if (!before.upstream) pullResult = { ok: false, stdout: '', stderr: `branch ${before.head} has no upstream — set one with git branch -u` };
+  else pullResult = await runGitWrite(['pull', '--ff-only'], repoPath);
+  const status = await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
+  return { pullResult, ...status };
+}
+
+/**
+ * Fast-forwards the current branch to its already-fetched upstream (`git merge --ff-only @{u}`),
+ * with no network — the second half of "Fetch all, then pull everything that's behind". Re-reads
+ * the status first and does nothing unless fastForwardBlocker() says it's safe: on a branch, with
+ * an upstream, behind it, not ahead of it, and a clean working tree.
+ */
+export async function fastForwardAndRefresh(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults) {
+  const before = await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
+  const blocker = fastForwardBlocker(before);
+  if (blocker) return { pullResult: { ok: false, skipped: blocker, stdout: '', stderr: '' }, ...before };
+  const pullResult = await runGitWrite(['merge', '--ff-only', '@{upstream}'], repoPath);
+  const status = await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
+  return { pullResult, ...status };
 }
 
 async function scanOneRepo(repoPath, root, settings, stackDefaults) {

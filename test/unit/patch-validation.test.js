@@ -170,7 +170,7 @@ describe('validateRepoPatch — actionOverrides', () => {
   });
 
   test('push and fetch are reserved, and a malformed name is rejected', () => {
-    for (const action of ['push', 'fetch', 'Pack', '1st', 'has space', '-x', 'a'.repeat(25)]) {
+    for (const action of ['push', 'fetch', 'pull', 'fast-forward', 'Pack', '1st', 'has space', '-x', 'a'.repeat(25)]) {
       assert.match(
         rejected({ actionOverrides: { [action]: [{ command: 'true' }] } }),
         /invalid action name/,

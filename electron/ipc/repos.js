@@ -8,6 +8,8 @@ import {
   recomputeRepoStatus,
   fetchRemotesAndRefresh,
   pushRemotesAndRefresh,
+  pullAndRefresh,
+  fastForwardAndRefresh,
 } from '../lib/git-scanner.js';
 import { getCached, setCached, patchCachedRepo, invalidateCache, mapCached } from '../lib/cache.js';
 import {
@@ -49,6 +51,43 @@ function savePathsAndActionsToFile(repoPath, repoRow, repoConfig, patch) {
   setTrustedConfigHash(repoPath, written.actionsHash);
   clearActionOverrides(repoPath);
 }
+
+const settingsOf = (row) => [row.trackedPaths, row.uncheckedRemotes, row.pathStacks];
+const remoteList = (results) => results.map((r) => r.name).join(', ') || 'no checked remotes';
+
+// Built-in actions with no user-provided command. Each returns per-remote (or single) results and
+// the repo's refreshed status. `fast-forward` is the no-network pull used by the bulk "Pull" — it
+// only moves a clean branch that is strictly behind its already-fetched upstream.
+const TRANSIENT = {
+  fetch: {
+    label: (results) => `git fetch (${remoteList(results)})`,
+    run: async (repoPath, row, stackDefaults) => {
+      const { fetchResults, ...status } = await fetchRemotesAndRefresh(repoPath, ...settingsOf(row), stackDefaults);
+      return { results: fetchResults, status };
+    },
+  },
+  push: {
+    label: (results) => `git push (${remoteList(results)})`,
+    run: async (repoPath, row, stackDefaults) => {
+      const { pushResults, ...status } = await pushRemotesAndRefresh(repoPath, ...settingsOf(row), stackDefaults);
+      return { results: pushResults, status };
+    },
+  },
+  pull: {
+    label: () => 'git pull --ff-only',
+    run: async (repoPath, row, stackDefaults) => {
+      const { pullResult, ...status } = await pullAndRefresh(repoPath, ...settingsOf(row), stackDefaults);
+      return { results: [pullResult], status };
+    },
+  },
+  'fast-forward': {
+    label: () => 'git merge --ff-only @{upstream}',
+    run: async (repoPath, row, stackDefaults) => {
+      const { pullResult, ...status } = await fastForwardAndRefresh(repoPath, ...settingsOf(row), stackDefaults);
+      return { results: [pullResult], status };
+    },
+  },
+};
 
 // Every remote that leaves this file carries host/webUrl/portalId from the current portals
 // config (see electron/lib/portals.js) — the scanner itself only knows about git.
@@ -161,9 +200,9 @@ export function registerRepoHandlers() {
     return { repo: { ...updated, ...cachePatch } };
   });
 
-  // repos:runAction — all six actions, three response shapes (see docs/actions.md):
-  //   push/fetch          — built-in, fan out over every checked remote, returns a finished result
-  //   test/build/deploy/start — starts a session; the terminal panel/session:* channels (see
+  // repos:runAction — every action, three response shapes (see docs/actions.md):
+  //   push/fetch/pull     — built-in (plus fast-forward, the bulk pull), returns a finished result
+  //   test/build/deploy/start/custom — starts a session; the terminal panel/session:* channels (see
   //                          sessions.js) carry the actual output and completion from here on
   //   { error }           — anything rejected before either of those happens (unknown repo or
   //                          action, no steps configured, a session already running)
@@ -172,59 +211,28 @@ export function registerRepoHandlers() {
     const repoRow = getRepoRow(repoPath);
     if (!repoRow) return { error: 'Unknown repo. Run repos:scan first.' };
 
-    if (actionKey === 'fetch') {
-      const { fetchResults, remotes: rawRemotes, needsPush, pathStatuses, actions } =
-        await fetchRemotesAndRefresh(
-          repoPath,
-          repoRow.trackedPaths,
-          repoRow.uncheckedRemotes,
-          repoRow.pathStacks,
-          config.stackDefaults
-        );
-      const remotes = withLinks(rawRemotes);
-      patchCachedRepo(repoPath, { remotes, needsPush, pathStatuses, actions });
-
-      const anyFailed = fetchResults.some((r) => !r.ok);
-      const stdout = fetchResults.map((r) => `[${r.name}]\n${r.stdout}`).join('\n');
-      const stderr = fetchResults.map((r) => `[${r.name}]\n${r.stderr}`).filter(Boolean).join('\n');
+    // The three built-ins — push, fetch, pull — finish within the call and return a result:
+    // exit code, output, and the repo's whole refreshed status (`status`, also patched into the
+    // cache) so the row updates at once. Everything else is a session action, below.
+    if (TRANSIENT[actionKey]) {
+      const { run, label } = TRANSIENT[actionKey];
+      const { results, status } = await run(repoPath, repoRow, config.stackDefaults);
+      const refreshed = { ...status, remotes: withLinks(status.remotes) };
+      patchCachedRepo(repoPath, refreshed);
+      const named = results.length > 1 || results[0]?.name;
       return {
         action: actionKey,
-        command: `git fetch (${fetchResults.map((r) => r.name).join(', ') || 'no checked remotes'})`,
-        exitCode: anyFailed ? 1 : 0,
-        stdout,
-        stderr,
-        remotes,
-        needsPush,
-        pathStatuses,
-        actions,
-      };
-    }
-
-    if (actionKey === 'push') {
-      const { pushResults, remotes: rawRemotes, needsPush, pathStatuses, actions } =
-        await pushRemotesAndRefresh(
-          repoPath,
-          repoRow.trackedPaths,
-          repoRow.uncheckedRemotes,
-          repoRow.pathStacks,
-          config.stackDefaults
-        );
-      const remotes = withLinks(rawRemotes);
-      patchCachedRepo(repoPath, { remotes, needsPush, pathStatuses, actions });
-
-      const anyFailed = pushResults.some((r) => !r.ok);
-      const stdout = pushResults.map((r) => `[${r.name}]\n${r.stdout}`).join('\n');
-      const stderr = pushResults.map((r) => `[${r.name}]\n${r.stderr}`).filter(Boolean).join('\n');
-      return {
-        action: actionKey,
-        command: `git push (${pushResults.map((r) => r.name).join(', ') || 'no checked remotes'})`,
-        exitCode: anyFailed ? 1 : 0,
-        stdout,
-        stderr,
-        remotes,
-        needsPush,
-        pathStatuses,
-        actions,
+        command: label(results),
+        exitCode: results.some((r) => !r.ok) ? 1 : 0,
+        skipped: results[0]?.skipped ?? null,
+        stdout: results.map((r) => (named ? `[${r.name}]\n${r.stdout}` : r.stdout)).join('\n'),
+        stderr: results.map((r) => (named && r.stderr ? `[${r.name}]\n${r.stderr}` : r.stderr)).filter(Boolean).join('\n'),
+        status: refreshed,
+        // kept for older callers that read these at the top level
+        remotes: refreshed.remotes,
+        needsPush: refreshed.needsPush,
+        pathStatuses: refreshed.pathStatuses,
+        actions: refreshed.actions,
       };
     }
 

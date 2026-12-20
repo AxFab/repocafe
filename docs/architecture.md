@@ -70,7 +70,7 @@ Per repo, three git processes started together, plus one if it has tags:
 | Command | Gives |
 |---|---|
 | `git status --porcelain=v2 --branch -z` | branch, HEAD sha, upstream and its ahead/behind, every changed file (unquoted thanks to `-z`) |
-| `git for-each-ref` on `refs/heads`, `refs/remotes`, `refs/tags` | each local branch with its upstream tracking (`ahead`, `behind`, `gone`), last commit date and subject; each remote branch's sha; whether tags exist, annotated or not |
+| `git for-each-ref` on `refs/heads`, `refs/remotes`, `refs/tags`, `refs/stash` | each local branch with its upstream tracking (`ahead`, `behind`, `gone`), last commit date and subject; each remote branch's sha; whether tags exist, annotated or not; whether there's a stash |
 | `git remote -v` | remote names and URLs |
 | `git describe --long` (or `--tags`) | last tag — skipped when there are no tags, and `--tags` only when there are lightweight ones |
 
@@ -86,8 +86,32 @@ network commands (`fetch`/`push`) don't use it: they're user-triggered and can t
 and would otherwise stall scans behind them. `gitLimiter.stats` (`started`, `peak`) is what the
 integration tests assert the budget and the cap against.
 
-Local branches are also returned (`repo.branches`: name, upstream, ahead, behind, gone, current) —
-the data a "not pushed anywhere" view needs, at no extra cost.
+Local branches are also returned (`repo.branches`: name, upstream, ahead, behind, gone, current),
+and so is the branch's configured upstream straight from status (`upstream`, `upstreamAhead`,
+`upstreamBehind` — null when there's none or it's gone), which is what Pull uses.
+
+## Work at risk (`repo.atRisk`, the "At risk" view)
+
+What exists only on this machine: `uncommitted` (changed + untracked files), `branches` (local
+branches whose tip is on no remote — any branch, not just the current one), `stashes`, and
+`noRemote`; `any` is their OR. A branch is checked against every remote-tracking ref, so a branch
+pushed to a mirror but not to its upstream is safe. The candidates come free from for-each-ref (no
+upstream, upstream gone, or ahead); only when there's one does it cost a
+`git log --branches --not --remotes --simplify-by-decoration --decorate-refs=refs/heads/ --format=%D`,
+which prints just the names of unpushed branch tips. A stash costs one `git stash list`. On the
+200-repo fixture (50 with unpushed commits) that's 783 processes instead of 733 — the common clean
+case stays at three. `ahead` is counted against the upstream when there is one, null for a branch
+that was never pushed. Remote-tracking refs are as of the last fetch: fetch first for the truth.
+
+## Pull (`pullAndRefresh`, `fastForwardAndRefresh`)
+
+Two flavours, both fast-forward only. The per-repo **Pull** action is `git pull --ff-only` on the
+branch's upstream; git itself refuses a non-fast-forward or a pull that would overwrite local
+changes. The bulk pull (`fast-forward` action, used after **Fetch all**) never touches the network:
+it re-reads the status and runs `git merge --ff-only @{upstream}` only if `fastForwardBlocker()` is
+null — on a branch, with an upstream that still exists, behind it, not ahead of it, and a clean
+working tree. Otherwise it returns `skipped: <reason>` and leaves the repo alone. The renderer has
+the same rule (`frontend/src/lib/pull.js`) to show the plan before anything runs.
 
 ## Remotes and push/fetch fan-out
 

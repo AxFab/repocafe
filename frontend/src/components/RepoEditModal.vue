@@ -14,7 +14,7 @@ const PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
 const BUILTIN_ACTIONS = ['test', 'build', 'deploy', 'start'];
 // Same rule as the main process (isValidActionName in electron/lib/patch-validation.js).
 const ACTION_NAME = /^[a-z][a-z0-9-]{0,23}$/;
-const RESERVED = ['push', 'fetch'];
+const RESERVED = ['push', 'fetch', 'pull', 'fast-forward'];
 
 // Mirrors the app's own sidebar nav — a left rail so this form can grow (test/build/deploy/start
 // step-list editors alongside the simpler fields) without becoming one long scroll of unrelated
