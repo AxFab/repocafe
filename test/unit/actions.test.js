@@ -110,3 +110,41 @@ describe('absoluteCwd', () => {
     assert.equal(absoluteCwd('/repos/mono', '/api/worker'), path.join('/repos/mono', 'api/worker'));
   });
 });
+
+const { resolveRepoActions, actionMode } = await import('../../electron/lib/actions.js');
+
+describe('custom actions and .repocafe.json precedence', () => {
+  const MONO = '/tmp/fixture/mono-custom';
+  db.touchRepo({ path: MONO, relativePath: 'mono-custom', name: 'mono-custom' });
+
+  test('a custom action from the database is listed after the built-ins', () => {
+    db.setActionOverride(MONO, 'bench', [{ name: 'b', cwd: '/', command: 'node bench.js' }]);
+    const { actions, sources } = resolveRepoActions(MONO, pathStatuses, { stackDefaults });
+    assert.deepEqual(Object.keys(actions), ['test', 'build', 'deploy', 'start', 'bench']);
+    assert.equal(sources.bench, 'local');
+  });
+
+  test('the file wins over the database, which wins over the stack default', () => {
+    db.setActionOverride(MONO, 'build', [{ name: 'local', cwd: '/', command: 'make local' }]);
+    const fileActions = { test: [{ name: 'file', cwd: '/', command: 'npm run test:ci' }] };
+    const { actions, sources, overrides } = resolveRepoActions(MONO, pathStatuses, { stackDefaults, fileActions });
+    assert.equal(actions.test[0].command, 'npm run test:ci');
+    assert.equal(sources.test, 'repo');
+    assert.equal(actions.build[0].command, 'make local');
+    assert.equal(sources.build, 'local');
+    assert.equal(sources.deploy, null);
+    assert.equal(overrides.test[0].command, 'npm run test:ci', 'the raw list the modal edits is the file one');
+  });
+
+  test('a custom action only in the file is listed too', () => {
+    const fileActions = { pack: [{ name: 'pack', cwd: '/', command: 'npm pack' }] };
+    const { actions, sources } = resolveRepoActions(MONO, pathStatuses, { stackDefaults, fileActions });
+    assert.ok(Object.keys(actions).includes('pack'));
+    assert.equal(sources.pack, 'repo');
+  });
+
+  test('only start runs in parallel', () => {
+    assert.equal(actionMode('start'), 'parallel');
+    for (const key of ['test', 'build', 'deploy', 'pack', 'watch']) assert.equal(actionMode(key), 'serial');
+  });
+});

@@ -63,10 +63,36 @@ actually shows in the UI and what `test`/`build` stack-defaulting reads); `repo.
 *raw* override map — the same raw-vs-resolved split used for action overrides
 (`repo.actionOverrides` vs `repo.actions`, see `docs/actions.md`).
 
+## What a scan costs (`electron/lib/git-scanner.js`)
+
+Per repo, three git processes started together, plus one if it has tags:
+
+| Command | Gives |
+|---|---|
+| `git status --porcelain=v2 --branch -z` | branch, HEAD sha, upstream and its ahead/behind, every changed file (unquoted thanks to `-z`) |
+| `git for-each-ref` on `refs/heads`, `refs/remotes`, `refs/tags` | each local branch with its upstream tracking (`ahead`, `behind`, `gone`), last commit date and subject; each remote branch's sha; whether tags exist, annotated or not |
+| `git remote -v` | remote names and URLs |
+| `git describe --long` (or `--tags`) | last tag — skipped when there are no tags, and `--tags` only when there are lightweight ones |
+
+A remote's ahead/behind costs nothing when its branch sha equals HEAD or when it's the upstream
+(status already has the counts); only a differing, non-upstream remote branch costs one
+`git rev-list --left-right --count`. A detached HEAD costs one `git log -1`. Before this, a repo
+cost about ten processes plus four per remote: on a 200-repo fixture the scan went from 2,067 git
+processes to 733, and from ~28 s to ~11 s on a two-core machine, with identical results.
+
+Every one of these goes through a shared limiter (`electron/lib/limit.js`, `GIT_CONCURRENCY` =
+2× cores, clamped to 4–16), so a scan never has more than that many git processes alive. The
+network commands (`fetch`/`push`) don't use it: they're user-triggered and can take minutes,
+and would otherwise stall scans behind them. `gitLimiter.stats` (`started`, `peak`) is what the
+integration tests assert the budget and the cap against.
+
+Local branches are also returned (`repo.branches`: name, upstream, ahead, behind, gone, current) —
+the data a "not pushed anywhere" view needs, at no extra cost.
+
 ## Remotes and push/fetch fan-out
 
-`computeRemotes()` lists every `git remote`, and for each one checks whether `<remote>/<branch>`
-exists and how far ahead/behind it is (`git rev-list --count`). `uncheckedRemotes` (DB, opt-out —
+`computeRemotes()` lists every remote, and for each one checks whether `<remote>/<branch>`
+exists and how far ahead/behind it is (see the cost model above). `uncheckedRemotes` (DB, opt-out —
 default is every remote checked) lets a repo with a `fork` or `upstream` remote exclude it from
 the "needs push" calculation. `computeNeedsPush()`: no remotes at all is always "needs push"; with
 remotes, it's the OR of every *checked* remote either missing the branch or being ahead. Both
@@ -96,8 +122,11 @@ build step, and its API is synchronous, so nothing above `db.js` has to be async
 - **`repos`** — one document per repository, with a unique index on `path` (the absolute path is
   the identity; the store's own `_id` never leaves this file). Holds `relativePath`, `name`,
   `priority`, `notes`, `namespace`, `trackedPaths` (array), `uncheckedRemotes` (array),
-  `pathStacks` (object, path -> stack label), `lastSeen`/`createdAt` (epoch seconds), and
-  `actionOverrides`.
+  `pathStacks` (object, path -> stack label), `lastSeen`/`createdAt` (epoch seconds),
+  `actionOverrides` (any action name, custom ones included) and `trustedConfigHash` (the approved
+  version of the repo's `.repocafe.json` actions — see docs/actions.md). When a repo has a valid
+  `.repocafe.json`, its `paths`/`actions` take precedence over `trackedPaths`/`pathStacks`/
+  `actionOverrides` here, section by section.
 - **`actionOverrides`** is nested inside the repo's own document — `{ test: [...], build: [...] }`,
   each an array of `{ name, cwd, command }` steps. It's one-to-one with a repo and always read
   with it, so nesting keeps a repo's whole state in one atomic write. An action whose key is

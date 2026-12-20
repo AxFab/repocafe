@@ -13,8 +13,10 @@ const { isPending, runAction } = useActions();
 const { applyActionResult } = useRepos();
 const { startAction, lastError } = useSession();
 
-const SESSION_KEYS = ['test', 'build', 'deploy', 'start'];
-const isSessionAction = (key) => SESSION_KEYS.includes(key);
+// Everything except the two built-ins is a session action: test/build/deploy/start and any custom
+// action (pack, bench…) the repo defines.
+const BUILTIN_KEYS = ['push', 'fetch'];
+const isSessionAction = (key) => !BUILTIN_KEYS.includes(key);
 
 const open = ref(false);
 const root = ref(null);
@@ -27,13 +29,17 @@ const results = reactive({});
 const starting = reactive({});
 
 // Push/fetch are always offered — they're built-in, remote-fan-out actions with no per-repo
-// configuration. Test/build/deploy/start only show up once they actually resolve to a non-empty
-// step list for this repo (repo.actions, resolved server-side — see docs/actions.md); an empty/
-// absent array means "hidden", not "would run nothing successfully".
+// configuration. Every other action only shows up once it resolves to a non-empty step list for
+// this repo (repo.actions, resolved server-side, built-ins first — see docs/actions.md); an
+// empty/absent array means "hidden", not "would run nothing successfully".
 const items = computed(() => {
-  const configured = SESSION_KEYS.filter((key) => (props.repo.actions?.[key]?.length ?? 0) > 0).map(
-    (key) => ({ key, label: key.charAt(0).toUpperCase() + key.slice(1) })
-  );
+  const configured = Object.entries(props.repo.actions ?? {})
+    .filter(([, steps]) => steps?.length > 0)
+    .map(([key]) => ({
+      key,
+      label: key.charAt(0).toUpperCase() + key.slice(1),
+      fromRepo: props.repo.actionSources?.[key] === 'repo',
+    }));
   return [
     { key: 'push', label: 'Push', builtin: true },
     { key: 'fetch', label: 'Fetch remotes', builtin: true },
@@ -56,10 +62,11 @@ async function runItem(item) {
   if (isSessionAction(item.key)) {
     starting[item.key] = true;
     try {
-      const { ok } = await startAction(props.repo.path, item.key);
-      // On success the terminal panel takes over — close the dropdown so it's out of the way.
-      // On a conflict/error, lastError renders inline below and the dropdown stays open.
-      if (ok) open.value = false;
+      const { ok, needsTrust } = await startAction(props.repo.path, item.key);
+      // On success the terminal panel takes over — close the dropdown so it's out of the way, and
+      // likewise when the approval dialog for .repocafe.json commands takes over. On a
+      // conflict/error, lastError renders inline below and the dropdown stays open.
+      if (ok || needsTrust) open.value = false;
     } finally {
       starting[item.key] = false;
     }
@@ -103,6 +110,7 @@ function toggleExpanded(item) {
             aria-hidden="true"
           ></span>
           <span class="menu-label">{{ item.label }}</span>
+          <span v-if="item.fromRepo" class="repo-tag" title="Defined in the repo's .repocafe.json">repo</span>
           <span
             v-if="!isSessionAction(item.key) && results[item.key] && results[item.key].exitCode !== undefined"
             class="result-badge"
@@ -204,6 +212,16 @@ function toggleExpanded(item) {
 
 .menu-item.builtin {
   color: var(--accent);
+}
+
+.repo-tag {
+  font: 600 9.5px var(--font-sans);
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0 4px;
 }
 
 .menu-label {

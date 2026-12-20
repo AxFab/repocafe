@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('repocafe', {
   // All six actions — push/fetch return a finished result; test/build/deploy/start return
   // { action, session } and hand off to the session:* channels below for live output.
   runAction: (repoPath, actionKey) => ipcRenderer.invoke('repos:runAction', repoPath, actionKey),
+  // Approves the commands in a repo's .repocafe.json — `hash` is the one shown to the user.
+  trustRepoConfig: (repoPath, hash) => ipcRenderer.invoke('repos:trustConfig', repoPath, hash),
 
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (body) => ipcRenderer.invoke('settings:save', body),

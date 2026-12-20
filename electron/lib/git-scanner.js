@@ -1,33 +1,44 @@
 // Walks each configured scan root, finds every git repository under it, and gathers git
 // status + basic tech detection for each. See docs/architecture.md.
+//
+// Cost model. A repo costs three git processes, four if it has tags:
+//   git status --porcelain=v2 --branch -z   branch, HEAD, upstream, ahead/behind, every changed file
+//   git for-each-ref heads/remotes/tags     every local branch (+ its upstream tracking, last
+//                                            commit date and subject), every remote branch's sha,
+//                                            and whether the repo has tags (annotated or not)
+//   git remote -v                           remote names and URLs
+//   git describe --long [--tags]            last tag — skipped entirely when there are no tags
+// A remote branch is compared with HEAD by sha first: equal means 0/0 without a process, and the
+// upstream's counts come from status. Only a remote branch that differs and isn't the upstream
+// costs one more `git rev-list --left-right --count`. A detached HEAD costs one `git log -1`.
+//
+// Every one of these goes through one shared limiter (GIT_CONCURRENCY processes at a time), so a
+// scan of hundreds of repos forks a bounded number of processes instead of all of them at once.
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { getAllRepoMeta, touchRepo } from './db.js';
-import { resolveAllActions, getActionOverrides } from './actions.js';
+import { getAllRepoMeta, getRepoRow, touchRepo } from './db.js';
+import { resolveRepoActions } from './actions.js';
+import { readRepoConfig, repoConfigSummary } from './repo-config.js';
+import { createLimiter } from './limit.js';
 
 const execFileAsync = promisify(execFile);
 
-async function runGit(args, cwd) {
-  try {
-    const { stdout } = await execFileAsync('git', args, { cwd });
-    return stdout.trim();
-  } catch {
-    // Non-zero exit (e.g. no upstream configured) — treat as "unavailable".
-    return '';
-  }
-}
+const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+export const GIT_CONCURRENCY = Math.min(16, Math.max(4, cores * 2));
+export const gitLimiter = createLimiter(GIT_CONCURRENCY);
 
-// `git status --porcelain` lines can legitimately start with a space (e.g. " M path" for an
-// unstaged-only modification) — a plain .trim() would eat that leading space on the first line
-// and shift every column. Only trailing newlines are stripped here.
-async function runGitStatus(cwd) {
+const MAX_BUFFER = 64 * 1024 * 1024; // a huge untracked tree can produce a lot of status output
+
+/** Raw stdout of a read-only git command through the limiter, or null on a non-zero exit. */
+async function git(args, cwd) {
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], { cwd });
-    return stdout.replace(/\r?\n+$/, '');
+    const { stdout } = await gitLimiter(() => execFileAsync('git', args, { cwd, maxBuffer: MAX_BUFFER }));
+    return stdout;
   } catch {
-    return '';
+    return null; // e.g. no tags, no commits yet — callers treat it as "unavailable"
   }
 }
 
@@ -85,21 +96,121 @@ async function detectType(dirPath) {
   return 'unknown';
 }
 
-/** Parses one `git status --porcelain` line into its 2-char status code and file path. */
-function parseStatusLine(line) {
-  const code = line.slice(0, 2);
-  let filePath = line.slice(3);
-  const arrowIdx = filePath.indexOf(' -> '); // renames: "old -> new" — bucket by the new path
-  if (arrowIdx !== -1) filePath = filePath.slice(arrowIdx + 4);
-  if (filePath.startsWith('"') && filePath.endsWith('"')) {
-    filePath = filePath.slice(1, -1);
+/** Splits off the first `n` space-separated fields; the rest (which may contain spaces) is last. */
+function fields(record, n) {
+  const out = [];
+  let rest = record;
+  for (let i = 0; i < n; i++) {
+    const sp = rest.indexOf(' ');
+    out.push(rest.slice(0, sp));
+    rest = rest.slice(sp + 1);
   }
-  return { code, filePath };
+  out.push(rest);
+  return out;
 }
 
 /**
- * Buckets `git status --porcelain` output by the repo's user-defined tracked paths (e.g. '/',
- * '/frontend', '/backend' — see the repos:patch IPC handler) and assigns each bucket a status dot:
+ * Parses `git status --porcelain=v2 --branch -z`. Entries come back with a v1-style two-character
+ * code (' M', 'A ', '??', 'UU'…) so the bucketing below reads the same either way.
+ * With -z paths are never quoted, and a rename's original path is a separate NUL-terminated record.
+ */
+export function parseStatusV2(raw) {
+  const result = { oid: null, head: null, upstream: null, ahead: null, behind: null, entries: [] };
+  if (!raw) return result;
+  const records = raw.split('\0');
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.startsWith('# ')) {
+      const [key, ...valueParts] = rec.slice(2).split(' ');
+      const value = valueParts.join(' ');
+      if (key === 'branch.oid') result.oid = value === '(initial)' ? null : value;
+      else if (key === 'branch.head') result.head = value === '(detached)' ? null : value;
+      else if (key === 'branch.upstream') result.upstream = value;
+      else if (key === 'branch.ab') {
+        const m = value.match(/^\+(\d+) -(\d+)$/);
+        if (m) {
+          result.ahead = Number(m[1]);
+          result.behind = Number(m[2]);
+        }
+      }
+      continue;
+    }
+    const kind = rec[0];
+    if (kind === '?') {
+      result.entries.push({ code: '??', filePath: rec.slice(2) });
+    } else if (kind === '1') {
+      const f = fields(rec, 8);
+      result.entries.push({ code: f[1].replace(/\./g, ' '), filePath: f[8] });
+    } else if (kind === '2') {
+      const f = fields(rec, 9);
+      result.entries.push({ code: f[1].replace(/\./g, ' '), filePath: f[9] });
+      i++; // the original path of the rename/copy — bucketed by the new path, like v1
+    } else if (kind === 'u') {
+      const f = fields(rec, 10);
+      result.entries.push({ code: f[1], filePath: f[10] });
+    }
+    // '!' (ignored) only appears with --ignored, which isn't passed
+  }
+  return result;
+}
+
+const REF_FORMAT = [
+  '%(refname)',
+  '%(objectname)',
+  '%(upstream:short)',
+  '%(upstream:track,nobracket)',
+  '%(committerdate:unix)',
+  '%(objecttype)',
+  '%(subject)',
+].join('%00');
+
+/** Parses the for-each-ref output above into local branches, remote-branch shas and tag kinds. */
+export function parseRefs(raw) {
+  const branches = new Map(); // short name -> { sha, upstream, ahead, behind, gone, date, subject }
+  const remoteRefs = new Map(); // 'origin/main' -> sha
+  const tags = { annotated: 0, lightweight: 0 };
+  for (const line of (raw ?? '').split('\n')) {
+    if (!line) continue;
+    const [ref, sha, upstream, track, date, type, ...subject] = line.split('\0');
+    if (ref.startsWith('refs/tags/')) {
+      if (type === 'tag') tags.annotated++;
+      else tags.lightweight++;
+    } else if (ref.startsWith('refs/remotes/')) {
+      remoteRefs.set(ref.slice('refs/remotes/'.length), sha);
+    } else if (ref.startsWith('refs/heads/')) {
+      const ahead = Number(track.match(/ahead (\d+)/)?.[1] ?? 0);
+      const behind = Number(track.match(/behind (\d+)/)?.[1] ?? 0);
+      branches.set(ref.slice('refs/heads/'.length), {
+        sha,
+        upstream: upstream || null,
+        ahead,
+        behind,
+        gone: track === 'gone',
+        date: date ? Number(date) : null,
+        subject: subject.join('\0'),
+      });
+    }
+  }
+  return { branches, remoteRefs, tags };
+}
+
+/** `git remote -v` → [{ name, url }] in git's order, one per remote (its fetch URL). */
+export function parseRemotes(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const line of (raw ?? '').split('\n')) {
+    const m = line.match(/^(\S+)\t(.*) \((fetch|push)\)$/);
+    if (!m || seen.has(m[1])) continue;
+    seen.add(m[1]);
+    out.push({ name: m[1], url: m[2] });
+  }
+  return out;
+}
+
+/**
+ * Buckets the changed files by the repo's user-defined tracked paths (e.g. '/', '/frontend',
+ * '/backend' — see the repos:patch IPC handler) and assigns each bucket a status dot:
  *   red    — tracked files with modifications (staged or unstaged)
  *   orange — untracked files only, no modifications
  *   yellow — otherwise clean, but the branch needs a push (ahead, or no remote/upstream at all)
@@ -108,9 +219,9 @@ function parseStatusLine(line) {
  * shows a dot. A file that doesn't fall under any tracked path is bucketed into '/' if '/' is
  * tracked, and simply omitted from the breakdown otherwise — tracking here is opt-in, not
  * automatic. Each bucket's stack is auto-detected from that specific directory, then overridden
- * by `pathStacks[bucketPath]` if the user has set one manually (see the repos:patch IPC handler).
+ * by `pathStacks[bucketPath]` if one is set.
  */
-async function computePathStatuses(repoPath, statusLines, needsPush, trackedPaths, pathStacks) {
+async function computePathStatuses(repoPath, entries, needsPush, trackedPaths, pathStacks) {
   const buckets = new Map();
   for (const trackedPath of trackedPaths) {
     buckets.set(trackedPath, { changedFiles: 0, hasModified: false, hasUntracked: false });
@@ -121,10 +232,7 @@ async function computePathStatuses(repoPath, statusLines, needsPush, trackedPath
     .filter((p) => p !== '/')
     .sort((a, b) => b.length - a.length);
 
-  for (const line of statusLines) {
-    if (!line) continue;
-    const { code, filePath } = parseStatusLine(line);
-
+  for (const { code, filePath } of entries) {
     let bucketKey = null;
     for (const trackedPath of specificPaths) {
       const dirPrefix = trackedPath.slice(1) + '/';
@@ -161,41 +269,57 @@ async function computePathStatuses(repoPath, statusLines, needsPush, trackedPath
 }
 
 /**
- * Discovers every remote configured on a repo and, for each, whether the branch has a
- * corresponding ref on that remote and how far ahead/behind it is. `uncheckedNames` is the
- * user's opt-out list (see the repos:patch IPC handler) — remotes not in that list are "checked"
- * (count toward the up-to-date status) by default.
+ * Repo-level "how far past the last release is this" indicator: the nearest reachable tag from
+ * HEAD, plus how many commits since. Prefers an annotated tag (`git describe`'s default) over a
+ * lightweight one even when the lightweight tag is more recent — an annotated tag is almost
+ * always the deliberate release marker — and only falls back to `--tags` when there's no
+ * annotated tag reachable at all. `--long` forces the `<tag>-<count>-g<hash>` form even when HEAD
+ * sits exactly on the tag. Returns null when the repo has no tags at all.
  */
-async function computeRemotes(repoPath, branch, uncheckedNames) {
-  const namesRaw = await runGit(['remote'], repoPath);
-  const names = namesRaw ? namesRaw.split('\n').filter(Boolean) : [];
+async function computeLastTag(repoPath, tags) {
+  if (tags.annotated === 0 && tags.lightweight === 0) return null; // nothing to describe
+  let raw = tags.annotated > 0 ? (await git(['describe', '--long'], repoPath))?.trim() : null;
+  if (!raw && tags.lightweight > 0) raw = (await git(['describe', '--tags', '--long'], repoPath))?.trim();
+  if (!raw) return null;
 
+  // Tag names can themselves contain hyphens, so anchor on the trailing "-<count>-g<hash>".
+  const match = raw.match(/^(.+)-(\d+)-g[0-9a-fA-F]+$/);
+  if (!match) return null;
+
+  return { name: match[1], commitsSince: Number(match[2]) };
+}
+
+/**
+ * For each remote: whether the current branch exists there and how far ahead/behind HEAD is.
+ * `uncheckedNames` is the user's opt-out list — remotes not in it count toward the up-to-date
+ * status by default.
+ */
+async function computeRemotes(repoPath, state, uncheckedNames) {
+  const { remotes, remoteRefs, branch, headSha, upstream, ahead: upAhead, behind: upBehind } = state;
   return Promise.all(
-    names.map(async (name) => {
-      const url = await runGit(['remote', 'get-url', name], repoPath);
-      const ref = `${name}/${branch}`;
-      let hasBranch = false;
+    remotes.map(async ({ name, url }) => {
+      const ref = branch ? `${name}/${branch}` : null;
+      const sha = ref ? remoteRefs.get(ref) : undefined;
       let ahead = 0;
       let behind = 0;
-
-      if (branch) {
-        const verified = await runGit(['rev-parse', '--verify', '--quiet', ref], repoPath);
-        hasBranch = verified.length > 0;
-        if (hasBranch) {
-          const [aheadRaw, behindRaw] = await Promise.all([
-            runGit(['rev-list', '--count', `${ref}..HEAD`], repoPath),
-            runGit(['rev-list', '--count', `HEAD..${ref}`], repoPath),
-          ]);
-          ahead = aheadRaw ? Number(aheadRaw) : 0;
-          behind = behindRaw ? Number(behindRaw) : 0;
+      if (sha && sha !== headSha) {
+        if (ref === upstream && upAhead !== null) {
+          ahead = upAhead;
+          behind = upBehind;
+        } else {
+          const counts = await git(['rev-list', '--left-right', '--count', `HEAD...refs/remotes/${ref}`], repoPath);
+          const m = counts?.trim().match(/^(\d+)\s+(\d+)$/);
+          if (m) {
+            ahead = Number(m[1]);
+            behind = Number(m[2]);
+          }
         }
       }
-
       return {
         name,
         url,
         checked: !uncheckedNames.includes(name),
-        hasBranch,
+        hasBranch: !!sha,
         ahead,
         behind,
       };
@@ -204,34 +328,9 @@ async function computeRemotes(repoPath, branch, uncheckedNames) {
 }
 
 /**
- * Repo-level (not per-tracked-path — see docs/actions.md) "how far past the last release is
- * this" indicator: the nearest reachable tag from HEAD, plus how many commits since. Prefers an
- * annotated tag (`git describe`'s default) over a lightweight one even when the lightweight tag
- * is more recent — an annotated tag is almost always the deliberate "this is a release" marker,
- * a lightweight one is more often just a stray pointer someone dropped — and only falls back to
- * `--tags` (which considers both kinds) when there's no annotated tag reachable at all. `--long`
- * forces the `<tag>-<count>-g<hash>` form even when HEAD sits exactly on the tag, so parsing
- * doesn't need a second code path for that case. Returns null when the repo has no tags at all
- * (the common case for a lot of repos here) — that's not an error, just nothing to show.
- */
-async function computeLastTag(repoPath) {
-  let raw = await runGit(['describe', '--long'], repoPath);
-  if (!raw) raw = await runGit(['describe', '--tags', '--long'], repoPath);
-  if (!raw) return null;
-
-  // Tag names can themselves contain hyphens, so anchor on the trailing "-<count>-g<hash>"
-  // that --long always appends rather than splitting on the first hyphen.
-  const match = raw.match(/^(.+)-(\d+)-g[0-9a-fA-F]+$/);
-  if (!match) return null;
-
-  return { name: match[1], commitsSince: Number(match[2]) };
-}
-
-/**
- * A branch "needs a push" if there's nowhere safe to push it (no remote at all — same as
- * legacy behavior), or if any *checked* remote either has no matching branch ref yet or is
- * ahead of that remote. A repo with remotes but where the user has unchecked all of them is
- * considered up to date (they've explicitly said none of these need to stay in sync).
+ * A branch "needs a push" if there's nowhere safe to push it (no remote at all), or if any
+ * *checked* remote either has no matching branch ref yet or is behind HEAD. A repo with remotes
+ * but where the user has unchecked all of them is considered up to date.
  */
 function computeNeedsPush(remotes) {
   if (remotes.length === 0) return true;
@@ -240,200 +339,181 @@ function computeNeedsPush(remotes) {
   return checked.some((r) => !r.hasBranch || r.ahead > 0);
 }
 
-/**
- * Recomputes one repo's remotes, needsPush, pathStatuses, and resolved actions against the
- * (possibly just-edited) trackedPaths / uncheckedRemotes / pathStacks / action overrides, without
- * rescanning every scan root. Used right after a PATCH or an action run so the UI updates
- * immediately instead of waiting for the next full scan. `stackDefaults` is config.stackDefaults
- * (see electron/config.js) — needed to resolve test/build steps for whatever stack each tracked
- * path currently reports.
- */
-export async function recomputeRepoStatus(
-  repoPath,
-  trackedPaths,
-  uncheckedRemotes,
-  pathStacks,
-  stackDefaults
-) {
-  const [status, branch, lastTag] = await Promise.all([
-    runGitStatus(repoPath),
-    runGit(['branch', '--show-current'], repoPath),
-    computeLastTag(repoPath),
+/** The git reads every status needs: three started together, then describe only if there are tags. */
+async function readGitState(repoPath) {
+  const [statusRaw, refsRaw, remotesRaw] = await Promise.all([
+    git(['status', '--porcelain=v2', '--branch', '-z'], repoPath),
+    git(['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], repoPath),
+    git(['remote', '-v'], repoPath),
   ]);
-  const statusLines = status ? status.split('\n') : [];
+  const status = parseStatusV2(statusRaw);
+  const { branches, remoteRefs, tags } = parseRefs(refsRaw);
+  const lastTag = await computeLastTag(repoPath, tags);
+  return {
+    status,
+    branch: status.head,
+    headSha: status.oid,
+    upstream: status.upstream,
+    ahead: status.ahead,
+    behind: status.behind,
+    branches,
+    remoteRefs,
+    remotes: parseRemotes(remotesRaw),
+    lastTag,
+  };
+}
 
-  const remotes = await computeRemotes(repoPath, branch || null, uncheckedRemotes ?? []);
+/** Last commit of HEAD: from for-each-ref when on a branch, one `git log` when detached. */
+async function lastCommitOf(repoPath, state) {
+  const current = state.branch ? state.branches.get(state.branch) : null;
+  if (current?.date) {
+    return { date: new Date(current.date * 1000).toISOString(), message: current.subject || null };
+  }
+  if (!state.headSha) return { date: null, message: null };
+  const raw = await git(['log', '-1', '--format=%ct%x00%s'], repoPath);
+  if (!raw) return { date: null, message: null };
+  const [ct, ...msg] = raw.trim().split('\0');
+  return { date: ct ? new Date(Number(ct) * 1000).toISOString() : null, message: msg.join('\0') || null };
+}
+
+/**
+ * Everything about one repo's current state, given its settings from the database. The repo's
+ * .repocafe.json, when it defines paths and/or actions, takes precedence over the database for
+ * those (see electron/lib/repo-config.js). `stackDefaults` is config.stackDefaults.
+ */
+async function computeStatus(repoPath, { trackedPaths, uncheckedRemotes, pathStacks }, stackDefaults) {
+  const repoConfig = readRepoConfig(repoPath);
+  const fileOk = repoConfig.present && !repoConfig.error;
+  const effectiveTracked = fileOk && repoConfig.trackedPaths ? repoConfig.trackedPaths : trackedPaths ?? ['/'];
+  const effectiveStacks = fileOk && repoConfig.trackedPaths ? repoConfig.pathStacks ?? {} : pathStacks ?? {};
+
+  const state = await readGitState(repoPath);
+  const [remotes, lastCommit] = await Promise.all([
+    computeRemotes(repoPath, state, uncheckedRemotes ?? []),
+    lastCommitOf(repoPath, state),
+  ]);
   const needsPush = computeNeedsPush(remotes);
-  const pathStatuses = await computePathStatuses(
-    repoPath,
-    statusLines,
-    needsPush,
-    trackedPaths,
-    pathStacks
-  );
-  const actions = resolveAllActions(repoPath, pathStatuses, { stackDefaults });
-  const actionOverrides = getActionOverrides(repoPath);
+  const entries = state.status.entries;
+  const pathStatuses = await computePathStatuses(repoPath, entries, needsPush, effectiveTracked, effectiveStacks);
+  const { actions, sources, overrides } = resolveRepoActions(repoPath, pathStatuses, {
+    stackDefaults,
+    fileActions: fileOk ? repoConfig.actions : undefined,
+  });
 
-  return { remotes, needsPush, pathStatuses, actions, actionOverrides, lastTag };
-}
-
-/**
- * Runs `git fetch` for every currently-checked remote (in parallel, failures isolated per
- * remote), then recomputes the repo's status against the fresh refs.
- */
-export async function fetchRemotesAndRefresh(
-  repoPath,
-  trackedPaths,
-  uncheckedRemotes,
-  pathStacks,
-  stackDefaults
-) {
-  const namesRaw = await runGit(['remote'], repoPath);
-  const allNames = namesRaw ? namesRaw.split('\n').filter(Boolean) : [];
-  const checkedNames = allNames.filter((name) => !(uncheckedRemotes ?? []).includes(name));
-
-  const fetchResults = await Promise.all(
-    checkedNames.map(async (name) => {
-      try {
-        const { stdout, stderr } = await execFileAsync('git', ['fetch', name], {
-          cwd: repoPath,
-          timeout: 5 * 60 * 1000,
-        });
-        return { name, ok: true, stdout, stderr };
-      } catch (err) {
-        return { name, ok: false, stdout: err.stdout ?? '', stderr: err.stderr ?? err.message };
-      }
-    })
-  );
-
-  const { remotes, needsPush, pathStatuses, actions, actionOverrides, lastTag } =
-    await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
-
-  return { fetchResults, remotes, needsPush, pathStatuses, actions, actionOverrides, lastTag };
-}
-
-/**
- * Runs `git push <remote> <current-branch>` for every currently-checked remote (in parallel,
- * failures isolated per remote), then recomputes the repo's status. Mirrors fetchRemotesAndRefresh
- * exactly — push was previously not remote-aware at all, which was the first inconsistency
- * docs/actions.md called out.
- */
-export async function pushRemotesAndRefresh(
-  repoPath,
-  trackedPaths,
-  uncheckedRemotes,
-  pathStacks,
-  stackDefaults
-) {
-  const [namesRaw, branch] = await Promise.all([
-    runGit(['remote'], repoPath),
-    runGit(['branch', '--show-current'], repoPath),
-  ]);
-  const allNames = namesRaw ? namesRaw.split('\n').filter(Boolean) : [];
-  const checkedNames = allNames.filter((name) => !(uncheckedRemotes ?? []).includes(name));
-
-  const pushResults = await Promise.all(
-    checkedNames.map(async (name) => {
-      if (!branch) {
-        return {
-          name,
-          ok: false,
-          stdout: '',
-          stderr: 'no branch checked out (detached HEAD) — nothing to push',
-        };
-      }
-      try {
-        const { stdout, stderr } = await execFileAsync('git', ['push', name, branch], {
-          cwd: repoPath,
-          timeout: 5 * 60 * 1000,
-        });
-        return { name, ok: true, stdout, stderr };
-      } catch (err) {
-        return { name, ok: false, stdout: err.stdout ?? '', stderr: err.stderr ?? err.message };
-      }
-    })
-  );
-
-  const { remotes, needsPush, pathStatuses, actions, actionOverrides, lastTag } =
-    await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
-
-  return { pushResults, remotes, needsPush, pathStatuses, actions, actionOverrides, lastTag };
-}
-
-async function scanOneRepo(repoPath, scanRoot, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults) {
-  const [status, logLine, branch, detectedType, lastTag] = await Promise.all([
-    runGitStatus(repoPath),
-    runGit(['log', '-1', '--format=%ct|%s'], repoPath),
-    runGit(['branch', '--show-current'], repoPath),
-    detectType(repoPath),
-    computeLastTag(repoPath),
-  ]);
-
-  const statusLines = status ? status.split('\n') : [];
-  const hasStaged = statusLines.some((l) => l[0] !== ' ' && l[0] !== '?');
-  const hasUntracked = statusLines.some((l) => l.startsWith('??'));
-  const hasUncommitted = statusLines.length > 0;
-
-  const [ctRaw, ...msgParts] = logLine ? logLine.split('|') : [];
-  const lastCommitDate = ctRaw ? new Date(Number(ctRaw) * 1000).toISOString() : null;
-  const lastCommitMessage = msgParts.length ? msgParts.join('|') : null;
-
-  const relativePath = path.relative(scanRoot, repoPath) || '.';
-  const name = path.basename(repoPath);
-
-  const remotes = await computeRemotes(repoPath, branch || null, uncheckedRemotes);
-  const needsPush = computeNeedsPush(remotes);
-  const hasRemote = remotes.length > 0;
-
-  // aheadCount/behindCount surfaced in the status line refer to the checked-out branch's
-  // default upstream (still meaningful for the commit-count blurb), falling back to 0 when
-  // there's no upstream configured at all.
-  const upstreamRemote = remotes.find((r) => r.checked && r.hasBranch) ?? remotes.find((r) => r.hasBranch);
-  const aheadCount = upstreamRemote?.ahead ?? 0;
-  const behindCount = upstreamRemote?.behind ?? 0;
-
-  const pathStatuses = await computePathStatuses(
-    repoPath,
-    statusLines,
-    needsPush,
-    trackedPaths,
-    pathStacks
-  );
-  const actions = resolveAllActions(repoPath, pathStatuses, { stackDefaults });
-  const actionOverrides = getActionOverrides(repoPath);
+  // aheadCount/behindCount in the status line refer to a checked remote that has the branch
+  // (preferring the configured upstream), falling back to 0 when there's none.
+  const upstreamRemote =
+    remotes.find((r) => state.upstream === `${r.name}/${state.branch}` && r.hasBranch) ??
+    remotes.find((r) => r.checked && r.hasBranch) ??
+    remotes.find((r) => r.hasBranch);
 
   return {
-    path: repoPath,
-    relativePath,
-    name,
-    branch: branch || null,
-    hasUncommitted,
-    hasUntracked,
-    hasStaged,
-    changedFiles: statusLines.length,
-    aheadCount,
-    behindCount,
-    hasRemote,
+    branch: state.branch,
+    hasUncommitted: entries.length > 0,
+    hasUntracked: entries.some((e) => e.code === '??'),
+    hasStaged: entries.some((e) => e.code[0] !== ' ' && e.code[0] !== '?'),
+    changedFiles: entries.length,
+    aheadCount: upstreamRemote?.ahead ?? 0,
+    behindCount: upstreamRemote?.behind ?? 0,
+    hasRemote: remotes.length > 0,
     hasUpstream: !!upstreamRemote,
     needsPush,
     remotes,
+    // Every local branch with what's at risk on it — the groundwork for a "not pushed anywhere"
+    // view: ahead of its upstream, upstream gone, or no upstream at all.
+    branches: [...state.branches.entries()].map(([name, b]) => ({
+      name,
+      current: name === state.branch,
+      upstream: b.upstream,
+      ahead: b.ahead,
+      behind: b.behind,
+      gone: b.gone,
+    })),
     pathStatuses,
+    trackedPaths: effectiveTracked,
+    pathStacks: effectiveStacks,
     actions,
-    actionOverrides,
-    lastTag,
-    lastCommitDate,
-    lastCommitMessage,
+    actionSources: sources,
+    actionOverrides: overrides,
+    repoConfig: repoConfigSummary(repoConfig, getRepoRow(repoPath)?.trustedConfigHash ?? null),
+    lastTag: state.lastTag,
+    lastCommitDate: lastCommit.date,
+    lastCommitMessage: lastCommit.message,
+  };
+}
+
+/**
+ * Recomputes one repo's status against its (possibly just-edited) settings, without rescanning
+ * every root. Used right after a PATCH or an action run so the UI updates immediately.
+ */
+export async function recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults) {
+  return computeStatus(repoPath, { trackedPaths, uncheckedRemotes, pathStacks }, stackDefaults);
+}
+
+/** The remotes the user hasn't unchecked, by name. */
+async function checkedRemoteNames(repoPath, uncheckedRemotes) {
+  const all = parseRemotes(await git(['remote', '-v'], repoPath)).map((r) => r.name);
+  return all.filter((name) => !(uncheckedRemotes ?? []).includes(name));
+}
+
+/**
+ * Runs a network git command (fetch/push) for every checked remote, in parallel with failures
+ * isolated per remote, then recomputes the repo's status. These are user-triggered and can take
+ * minutes, so they don't go through the scan limiter (which would otherwise stall every scan
+ * behind a slow push).
+ */
+async function perRemote(repoPath, uncheckedRemotes, argsFor) {
+  const names = await checkedRemoteNames(repoPath, uncheckedRemotes);
+  return Promise.all(
+    names.map(async (name) => {
+      const args = await argsFor(name);
+      if (typeof args === 'string') return { name, ok: false, stdout: '', stderr: args };
+      try {
+        const { stdout, stderr } = await execFileAsync('git', args, { cwd: repoPath, timeout: 5 * 60 * 1000 });
+        return { name, ok: true, stdout, stderr };
+      } catch (err) {
+        return { name, ok: false, stdout: err.stdout ?? '', stderr: err.stderr ?? err.message };
+      }
+    })
+  );
+}
+
+export async function fetchRemotesAndRefresh(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults) {
+  const fetchResults = await perRemote(repoPath, uncheckedRemotes, (name) => ['fetch', name]);
+  const status = await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
+  return { fetchResults, ...status };
+}
+
+export async function pushRemotesAndRefresh(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults) {
+  const branch = (await git(['branch', '--show-current'], repoPath))?.trim();
+  const pushResults = await perRemote(repoPath, uncheckedRemotes, (name) =>
+    branch ? ['push', name, branch] : 'no branch checked out (detached HEAD) — nothing to push'
+  );
+  const status = await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
+  return { pushResults, ...status };
+}
+
+async function scanOneRepo(repoPath, root, settings, stackDefaults) {
+  const [status, detectedType] = await Promise.all([
+    computeStatus(repoPath, settings, stackDefaults),
+    detectType(repoPath),
+  ]);
+  return {
+    path: repoPath,
+    relativePath: path.relative(root, repoPath) || '.',
+    name: path.basename(repoPath),
+    ...status,
     detectedType,
   };
 }
 
 /**
  * Scans every root in `scanRoots` for git repos and returns the full per-repo payload
- * (git status merged with DB metadata: priority, notes, namespace, stack, trackedPaths,
- * uncheckedRemotes). Each repo carries the `root` it was found under, and its `relativePath` is
- * relative to that root. Roots may overlap (one nested in another): a repo is reported once,
- * under the first root listed that contains it. A missing or unreadable root contributes nothing.
- * `scanRoot` (a single string) is still accepted for callers that predate multiple roots.
+ * (git status merged with DB metadata: priority, notes, namespace, uncheckedRemotes, and the
+ * effective trackedPaths/pathStacks/actions). Each repo carries the `root` it was found under, and
+ * its `relativePath` is relative to that root. Roots may overlap (one nested in another): a repo
+ * is reported once, under the first root listed that contains it. A missing or unreadable root
+ * contributes nothing. `scanRoot` (a single string) is still accepted.
  */
 export async function scanRepos({ scanRoots, scanRoot, ignoredFolders, stackDefaults }) {
   const roots = scanRoots ?? (scanRoot ? [scanRoot] : []);
@@ -445,14 +525,12 @@ export async function scanRepos({ scanRoots, scanRoot, ignoredFolders, stackDefa
     }
   }
   const repoPaths = [...rootOf.keys()];
-  const relativeTo = (repoPath) => path.relative(rootOf.get(repoPath), repoPath) || '.';
 
-  // Make sure every discovered repo has a row in the DB *before* reading trackedPaths back —
-  // computePathStatuses needs each repo's tracked paths as it scans.
+  // Make sure every discovered repo has a row in the DB *before* reading settings back.
   for (const repoPath of repoPaths) {
     touchRepo({
       path: repoPath,
-      relativePath: relativeTo(repoPath),
+      relativePath: path.relative(rootOf.get(repoPath), repoPath) || '.',
       name: path.basename(repoPath),
     });
   }
@@ -464,9 +542,11 @@ export async function scanRepos({ scanRoots, scanRoot, ignoredFolders, stackDefa
       scanOneRepo(
         repoPath,
         rootOf.get(repoPath),
-        meta.get(repoPath)?.trackedPaths ?? ['/'],
-        meta.get(repoPath)?.uncheckedRemotes ?? [],
-        meta.get(repoPath)?.pathStacks ?? {},
+        {
+          trackedPaths: meta.get(repoPath)?.trackedPaths ?? ['/'],
+          uncheckedRemotes: meta.get(repoPath)?.uncheckedRemotes ?? [],
+          pathStacks: meta.get(repoPath)?.pathStacks ?? {},
+        },
         stackDefaults
       )
     )
@@ -479,9 +559,7 @@ export async function scanRepos({ scanRoots, scanRoot, ignoredFolders, stackDefa
       priority: meta.get(repo.path)?.priority ?? 'medium',
       notes: meta.get(repo.path)?.notes ?? null,
       namespace: meta.get(repo.path)?.namespace ?? 'default',
-      trackedPaths: meta.get(repo.path)?.trackedPaths ?? ['/'],
       uncheckedRemotes: meta.get(repo.path)?.uncheckedRemotes ?? [],
-      pathStacks: meta.get(repo.path)?.pathStacks ?? {},
     }))
     .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
 }

@@ -4,9 +4,17 @@
 // renderer sends gets checked before it reaches the database, which makes it worth reading — and
 // testing — on its own (see test/unit/patch-validation.test.js).
 export const VALID_PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
-// Every action a repo can have its own step-list override for. push/fetch are built-in and have
-// no user-provided command at all, so they're absent here by design.
+// The four actions every repo knows about. Any other name matching ACTION_NAME_PATTERN is a
+// custom action (pack, bench, lint…) and is just as overridable. push/fetch are built-in and have
+// no user-provided command at all, so they can never be used as a name.
 export const OVERRIDABLE_ACTIONS = ['test', 'build', 'deploy', 'start'];
+export const RESERVED_ACTIONS = ['push', 'fetch'];
+export const ACTION_NAME_PATTERN = /^[a-z][a-z0-9-]{0,23}$/;
+const MAX_ACTIONS = 20;
+
+export function isValidActionName(key) {
+  return typeof key === 'string' && ACTION_NAME_PATTERN.test(key) && !RESERVED_ACTIONS.includes(key);
+}
 
 const MAX_NAMESPACE_LENGTH = 60;
 const MAX_STACK_LENGTH = 100;
@@ -45,7 +53,7 @@ function normalizeSubpath(input) {
  * callers pass `patch` straight to `updateRepoMeta`/`setActionOverride`.
  */
 export function validateRepoPatch(body) {
-  let { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides } =
+  let { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo } =
     body ?? {};
 
   if (priority !== undefined && !VALID_PRIORITIES.includes(priority)) {
@@ -145,9 +153,14 @@ export function validateRepoPatch(body) {
       return { error: 'actionOverrides must be an object keyed by action name' };
     }
     const normalized = {};
+    if (Object.keys(actionOverrides).length > MAX_ACTIONS) {
+      return { error: `at most ${MAX_ACTIONS} actions per repo` };
+    }
     for (const [key, steps] of Object.entries(actionOverrides)) {
-      if (!OVERRIDABLE_ACTIONS.includes(key)) {
-        return { error: `unknown action "${key}" in actionOverrides` };
+      if (!isValidActionName(key)) {
+        return {
+          error: `invalid action name "${key}" — lowercase letters, digits and dashes, starting with a letter (push and fetch are built in)`,
+        };
       }
       if (!Array.isArray(steps)) {
         return { error: `actionOverrides.${key} must be an array of steps` };
@@ -186,7 +199,13 @@ export function validateRepoPatch(body) {
     actionOverrides = normalized;
   }
 
+  // true: write paths & actions to the repo's .repocafe.json instead of the local database (see
+  // electron/lib/repo-config.js). Once that file exists it's used without asking again.
+  if (storeInRepo !== undefined && typeof storeInRepo !== 'boolean') {
+    return { error: 'storeInRepo must be true or false' };
+  }
+
   return {
-    patch: { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides },
+    patch: { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo },
   };
 }

@@ -50,13 +50,27 @@ maintenance branches, and a fix ships in the next release rather than as a backp
 This is the part worth being precise about, because it's what a malicious repository would try to
 exploit.
 
-**A scanned repository cannot inject a command.** The command strings for `test`/`build`/`deploy`/
-`start` come from exactly two places: the `stackDefaults` table in your `~/.repocafe/config.json`,
-and the per-repo overrides you typed into the app's edit modal, stored in
-`~/.repocafe/db.pdb`. Nothing in a repo's contents — no `package.json` field, no config file, no
-makefile, no branch or file name — is ever read as a command to execute, and repository paths are
-passed to git as arguments (`execFile`, no shell), never interpolated into a command string.
-Scanning a hostile repository doesn't run any of its code.
+**A scanned repository cannot run a command you haven't approved.** Action commands come from
+three places:
+
+- the `stackDefaults` table in your `~/.repocafe/config.json`;
+- the per-repo steps you typed into the app's edit modal, stored in `~/.repocafe/db.pdb`;
+- the repository's own **`.repocafe.json`**, if it has one — that's the point of the file: steps
+  versioned with the repo and shared between machines.
+
+The third one *is* repository content, so it's gated. A command that comes from `.repocafe.json`
+never runs until you've approved it: the first click shows every command the file defines, and
+nothing runs unless you confirm. The approval is pinned to a SHA-256 of the file's `actions`
+section — a pull, a branch switch or an edit that changes any command, name or directory makes
+the file unapproved again, and the next run asks again. The approval call itself carries the hash
+you were shown, and is refused if the file changed in between. A `.repocafe.json` that RepoCafé
+wrote for you (the "save in the repo" option of the edit modal) is approved as it's written, since
+the commands in it are the ones you just typed. An invalid file is ignored entirely.
+
+Apart from that file, nothing in a repo's contents — no `package.json` field, no makefile, no
+branch or file name — is ever read as a command to execute, and repository paths are passed to git
+as arguments (`execFile`, no shell), never interpolated into a command string. Scanning a hostile
+repository doesn't run any of its code: scanning reads `.repocafe.json`, it never executes it.
 
 Three consequences follow, and all three are by design:
 

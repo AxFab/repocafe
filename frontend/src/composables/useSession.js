@@ -11,6 +11,8 @@ import { ref } from 'vue';
 const current = ref(null);
 const panelOpen = ref(false);
 const lastError = ref(''); // e.g. a conflict message, shown briefly near the trigger button
+// { repoPath, repoName, action, file, hash, commands } while .repocafe.json commands await approval.
+const trustRequest = ref(null);
 // Shared with App.vue so the main content area can reserve space for the panel (it's fixed-
 // position so it can stay full-height and float above scrolling content, but that means nothing
 // pushes the page's own layout out of the way for it automatically — App.vue has to do that
@@ -92,6 +94,14 @@ async function connect() {
 async function startAction(repoPath, actionKey) {
   const data = await window.repocafe.runAction(repoPath, actionKey);
 
+  if (data.needsTrust) {
+    // The commands come from the repo's .repocafe.json and haven't been approved — App.vue shows
+    // them (TrustDialog.vue) and calls startAction again once they are.
+    trustRequest.value = data.trust;
+    lastError.value = '';
+    return { ok: false, needsTrust: true, data };
+  }
+
   if (data.session && !data.error) {
     applyStatus(data.session);
     // A brand-new session has no history to replay (we were already subscribed) — safe to trust
@@ -123,8 +133,23 @@ async function closeSession() {
   }
 }
 
+/** Approves the pending .repocafe.json commands and runs the action that asked for them. */
+async function approveTrustRequest() {
+  const req = trustRequest.value;
+  if (!req) return { ok: false };
+  const result = await window.repocafe.trustRepoConfig(req.repoPath, req.hash);
+  trustRequest.value = null;
+  if (result.error) {
+    lastError.value = result.error;
+    return { ok: false, error: result.error };
+  }
+  return { ...(await startAction(req.repoPath, req.action)), repoConfig: result.repoConfig, repoPath: req.repoPath };
+}
+
 export function useSession() {
   return {
+    trustRequest,
+    approveTrustRequest,
     session: current,
     panelOpen,
     panelWidth,

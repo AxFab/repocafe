@@ -46,16 +46,64 @@ only thing that differs between them is how the engine runs that list:
 This is one execution engine with a mode flag, one terminal-panel UI, one log/ring-buffer
 mechanism — not two separate systems.
 
+## Custom actions
+
+Besides test/build/deploy/start, a repo can define any action it needs — `pack`, `bench`, `lint`,
+`e2e`… — from the edit modal (**+ New action**) or its `.repocafe.json`. A name is lowercase
+letters, digits and dashes, starting with a letter, 24 characters max (`isValidActionName()` in
+`electron/lib/patch-validation.js`); `push` and `fetch` are reserved; 20 actions per repo at most.
+Custom actions run serially, fail-fast, like test/build/deploy — only `start` is parallel
+(`actionMode()` in `electron/lib/actions.js`). They never have a stack default. The menu lists the
+built-ins first, then custom actions in the order the file, then the database, defines them.
+
 ## Resolving a step list
 
-Same override chain the app already uses for stack labels, applied here to command lists:
+Same override chain the app already uses for stack labels, applied here to command lists, first
+match wins:
 
-1. **Repo override**, if set — replaces the resolved list outright, no partial merging.
-2. **Stack default**, otherwise — one step per tracked path, using that path's stack's default
+1. **The repo's `.repocafe.json`**, if it defines this action (see below).
+2. **Local override** (the database), if set — replaces the resolved list outright, no partial
+   merging.
+3. **Stack default**, otherwise — one step per tracked path, using that path's stack's default
    command for the action (from a `test`/`build` default table, keyed by stack). A path whose
    stack has no configured default simply contributes no step; it isn't an error.
-3. **Nothing** — if no override and no path resolves a default step, the action is absent for
+4. **Nothing** — if no override and no path resolves a default step, the action is absent for
    that repo. Absent means hidden, not "run nothing and report success."
+
+Every repo payload carries `actions` (resolved), `actionOverrides` (raw: the file's list over the
+database's — what the modal edits) and `actionSources` (`repo` | `local` | `default` | null per
+action — the menu tags `repo` ones).
+
+## `.repocafe.json` — steps versioned in the repo
+
+```json
+{
+  "paths":   { "/": null, "/web": "node" },
+  "actions": {
+    "test":  "npm test",
+    "build": ["make", { "name": "front", "cwd": "/web", "command": "npm run build" }],
+    "pack":  "npm pack"
+  }
+}
+```
+
+`paths` maps each tracked path to a stack label (null = auto-detect; a plain list of paths works
+too). `actions` maps an action name to a command, a list of steps (strings or `{ name, cwd,
+command }`), or `{ "steps": [...] }`. Both sections are optional and independent: a section the
+file doesn't have falls back to the database. Any other top-level key is left untouched. The file
+goes through the same `validateRepoPatch()` as the modal, so it has the same limits; an invalid
+file is reported on the repo's row and ignored as a whole (`electron/lib/repo-config.js`).
+
+Writing: the edit modal's footer checkbox **Save paths & actions in the repo** writes the file the
+first time; once it exists, the modal always saves paths and actions there (the full picture —
+saving one section never drops the other) and clears the database copies of the actions, which
+would only be shadowed. Priority, notes, namespace and unchecked remotes stay in the database:
+they're personal, not project settings. A file that doesn't parse is never overwritten.
+
+Running a step that comes from the file requires approval — see SECURITY.md. `repos:runAction`
+answers `{ needsTrust, trust: { hash, commands } }` instead of starting a session;
+`TrustDialog.vue` lists the commands and calls `repos:trustConfig(repoPath, hash)`, which records
+the hash in the repo's document (`trustedConfigHash`) only if the file still hashes the same.
 
 `deploy` has no stack-default table — there's no universal "deploy" per stack — so it's always
 purely the repo's own override, or absent. `start` is the same: repo-only, no stack default,

@@ -4,6 +4,7 @@ import RepoCard from './components/RepoCard.vue';
 import TerminalPanel from './components/TerminalPanel.vue';
 import SettingsView from './components/SettingsView.vue';
 import CommandPalette from './components/CommandPalette.vue';
+import TrustDialog from './components/TrustDialog.vue';
 import Icon from './components/Icon.vue';
 import { useRepos } from './composables/useRepos.js';
 import { useSession } from './composables/useSession.js';
@@ -358,6 +359,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
     </main>
 
     <CommandPalette v-model="paletteOpen" @command="onPaletteCommand" />
+    <TrustDialog />
 
     <Transition name="toast">
       <div v-if="notice" class="toast" :class="notice.tone">{{ notice.text }}</div>

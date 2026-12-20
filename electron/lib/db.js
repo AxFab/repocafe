@@ -103,6 +103,7 @@ function toRepoRow(doc) {
     trackedPaths: readTrackedPaths(doc.trackedPaths),
     uncheckedRemotes: readUncheckedRemotes(doc.uncheckedRemotes),
     pathStacks: readPathStacks(doc.pathStacks),
+    trustedConfigHash: typeof doc.trustedConfigHash === 'string' ? doc.trustedConfigHash : null,
     lastSeen: doc.lastSeen ?? null,
     createdAt: doc.createdAt ?? null,
   };
@@ -124,6 +125,7 @@ export function getAllRepoMeta() {
         trackedPaths: readTrackedPaths(doc.trackedPaths),
         uncheckedRemotes: readUncheckedRemotes(doc.uncheckedRemotes),
         pathStacks: readPathStacks(doc.pathStacks),
+        trustedConfigHash: typeof doc.trustedConfigHash === 'string' ? doc.trustedConfigHash : null,
       },
     ])
   );
@@ -233,4 +235,32 @@ export function setActionOverride(repoPath, actionKey, steps) {
 
   const overrides = { ...(existing.actionOverrides ?? {}), [actionKey]: steps };
   repos.updateOne(existing._id, { $set: { actionOverrides: overrides } });
+}
+
+/** Every action override a repo has, custom actions included — { key: steps } for each key whose
+ *  stored value is a step list (an empty list included: "cleared"). */
+export function getActionOverrideMap(repoPath) {
+  const doc = reposCollection().findOne({ path: repoPath });
+  const out = {};
+  for (const [key, steps] of Object.entries(doc?.actionOverrides ?? {})) {
+    if (Array.isArray(steps)) out[key] = steps;
+  }
+  return out;
+}
+
+/** Drops every action override for a repo — used once they've moved into its .repocafe.json. */
+export function clearActionOverrides(repoPath) {
+  const repos = reposCollection();
+  const existing = repos.findOne({ path: repoPath });
+  if (!existing) return;
+  repos.updateOne(existing._id, { $set: { actionOverrides: {} } });
+}
+
+/** Records which version of a repo's .repocafe.json actions the user approved (see
+ *  repo-config.js's hashActions). null forgets the approval. */
+export function setTrustedConfigHash(repoPath, hash) {
+  const repos = reposCollection();
+  const existing = repos.findOne({ path: repoPath });
+  if (!existing) return;
+  repos.updateOne(existing._id, { $set: { trustedConfigHash: hash ?? null } });
 }

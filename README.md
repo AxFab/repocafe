@@ -109,6 +109,24 @@ per-platform build settings live in `build/` and the `"build"` key of `package.j
   editor, ⌘↵ / Ctrl+↵ for the terminal, ⇧↵ for the file manager, ⌥↵ / Alt+↵ for the web page.
 - **/** jumps to the filter box above the list (Esc clears it).
 - With more than one scan folder, the sidebar lists them under **Folders**.
+- Besides test/build/deploy/start, a repo can have its own actions (`pack`, `bench`…): **+ New
+  action** in its edit modal.
+
+## Sharing a repo's settings: `.repocafe.json`
+
+Tracked paths, stacks and action steps can live in the repo instead of on your machine — tick
+**Save paths & actions in the repo** in the edit modal, or write the file yourself, then commit it:
+
+```json
+{
+  "paths":   { "/": null, "/web": "node" },
+  "actions": { "test": "npm test", "pack": "npm pack" }
+}
+```
+
+The file wins over what's stored locally. Because its commands come from the repository, the
+first run asks you to approve them, and asks again whenever they change (see `SECURITY.md`).
+Format details in `docs/actions.md`.
 
 ## Configuration
 

@@ -61,8 +61,11 @@ electron/
   ipc/sessions.js             session:getReplay/stop/restartStep/close + broadcasts session:status/line
   ipc/settings.js             settings:get/save/pickFolder, portals:fetchIcon, open:repo/remote
   lib/db.js                   pocket-db store — repo metadata + per-action step overrides
-  lib/git-scanner.js          Repo discovery, git status/remotes/tags, per-path bucketing
-  lib/actions.js              Resolves a repo's step list for test/build/deploy/start
+  lib/git-scanner.js          Repo discovery, git status/remotes/tags, per-path bucketing (3–4 git
+                              calls per repo, all through gitLimiter — see docs/architecture.md)
+  lib/actions.js              Resolves a repo's actions (built-in + custom), file > DB > stack default
+  lib/repo-config.js          Reads/validates/writes a repo's .repocafe.json, hashes its actions
+  lib/limit.js                Counting semaphore — caps concurrent git processes during a scan
   lib/session-manager.js      Spawns/streams/kills session processes (test/build/deploy/start)
   lib/cache.js                 In-memory TTL cache for the scan result
   lib/patch-validation.js      Shared PATCH-body validation used by ipc/repos.js
@@ -84,6 +87,7 @@ frontend/src/
   components/RepoEditModal.vue Rail-nav edit modal (About/Paths/Remotes/Test/Build/Deploy/Start)
   components/StepListEditor.vue  Editor for one action's step list, used inside the modal
   components/ActionsMenu.vue   Per-repo dropdown — push/fetch inline, sessions via useSession
+  components/TrustDialog.vue   Approval of .repocafe.json commands before they first run
   components/TerminalPanel.vue Right-docked session output panel (tabs/split, resizable)
   composables/useRepos.js      Repo list state, patch, scan — calls window.repocafe.*
   composables/useSession.js    Session state, IPC event subscriptions, start/stop/restart/close
@@ -124,6 +128,12 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
 - **Sessions are main-process-owned**: closing/reloading the window doesn't stop anything running —
   only quitting the app does (see `electron/main.js`'s `before-quit` handler). Only one session can
   run at a time, globally, across every repo — not per-repo. See `docs/actions.md` for why.
+- **A repo's `.repocafe.json` is repository content**: its commands only run once approved
+  (hash-pinned, `trustedConfigHash`), and it's never overwritten when it doesn't parse. Any new
+  way of reading commands from a repo must go through the same gate — see SECURITY.md.
+- **Every read-only git call in the scanner goes through `git()`** (and so through the limiter).
+  Don't add an `execFile('git', …)` beside it, and don't call `gitLimiter` from inside a task that
+  already holds a slot.
 - **Nothing the renderer sends is run or opened as-is**: `open:repo` takes a known repo path and
   one of three fixed targets; `open:remote` takes a remote *name* and recomputes the URL from git.
   Commands and URL templates only come from `config.json`, through `settings-validation.js`. Keep
@@ -161,7 +171,8 @@ target specifically needs to build on an actual macOS host (it shells out to `si
 else is cross-platform.
 
 Tests cover `patch-validation`, `settings-validation`, `cache`, `actions`, `db`, `config`,
-`portals`, `openers`, `favicon` and the scanner (multi-root included) (`npm run test:coverage`
+`portals`, `openers`, `favicon`, `limit`, `repo-config` and the scanner (multi-root, porcelain v2
+parsing, git-process budget and concurrency cap, `.repocafe.json` precedence) (`npm run test:coverage`
 for the current numbers); `session-manager` and the IPC handlers are the notable gaps, listed in
 `test/README.md`. CI (`.github/workflows/ci.yml`) runs tests + a frontend build on every push;
 `.github/workflows/release.yml` builds and attaches the three platform installers on a `v*` tag.

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import StepListEditor from './StepListEditor.vue';
 
 const props = defineProps({
@@ -11,27 +11,47 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'save']);
 
 const PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
-const ACTION_KEYS = ['test', 'build', 'deploy', 'start'];
+const BUILTIN_ACTIONS = ['test', 'build', 'deploy', 'start'];
+// Same rule as the main process (isValidActionName in electron/lib/patch-validation.js).
+const ACTION_NAME = /^[a-z][a-z0-9-]{0,23}$/;
+const RESERVED = ['push', 'fetch'];
 
 // Mirrors the app's own sidebar nav — a left rail so this form can grow (test/build/deploy/start
 // step-list editors alongside the simpler fields) without becoming one long scroll of unrelated
 // sections. Each item shows just its own section; About/Tracked Paths/Remotes existed before as
 // flat fields, the four action sections are new.
-const RAIL_ITEMS = [
+const FIXED_RAIL = [
   { key: 'about', label: 'About' },
   { key: 'paths', label: 'Tracked Paths & Stack' },
   { key: 'remotes', label: 'Remotes' },
-  { key: 'test', label: 'Test' },
-  { key: 'build', label: 'Build' },
-  { key: 'deploy', label: 'Deploy' },
-  { key: 'start', label: 'Start' },
 ];
+const label = (key) => key.charAt(0).toUpperCase() + key.slice(1);
+
+// The four built-in actions, then the repo's custom ones (pack, bench…), in the order the main
+// process listed them. `removedActions` remembers custom actions deleted in this edit so Save can
+// clear them.
+const actionKeys = ref([...BUILTIN_ACTIONS]);
+const removedActions = ref([]);
+const RAIL_ITEMS = computed(() => [
+  ...FIXED_RAIL,
+  ...actionKeys.value.map((key) => ({ key, label: label(key), custom: !BUILTIN_ACTIONS.includes(key) })),
+]);
+const addingAction = ref(false);
+const newActionName = ref('');
+const newActionError = ref('');
+const newActionInput = ref(null);
+
+// The repo's .repocafe.json (see electron/lib/repo-config.js): when it exists and parses, paths
+// and actions are saved there; otherwise they can be moved there with the checkbox in the footer.
+const repoFile = computed(() => props.repo.repoConfig ?? { present: false, file: '.repocafe.json' });
+const savesToFile = computed(() => (repoFile.value.present && !repoFile.value.error) || draft.storeInRepo);
 
 const EMPTY_HINTS = {
   test: 'No test steps configured, and this stack has no default. Add one below to enable Test for this repo.',
   build: 'No build steps configured, and this stack has no default. Add one below to enable Build for this repo.',
   deploy: 'No deploy steps configured for this repo — there’s no stack default for deploy. Add one below.',
-  start: 'No start steps configured yet. Long-running sessions aren’t runnable from here yet, but steps you add here are saved for when they are.',
+  start: 'No start steps configured yet — add the commands that bring this repo up (dev servers, watchers).',
+  custom: 'No steps yet — add one below.',
 };
 
 const activeSection = ref('about');
@@ -44,6 +64,7 @@ const draft = reactive({
   pathStacks: {}, // path -> manual stack override (''  = keep auto-detecting)
   remoteChecks: {}, // name -> boolean, initialized from repo.remotes[].checked
   actionOverrides: { test: [], build: [], deploy: [], start: [] }, // action -> [{name,cwd,command}]
+  storeInRepo: false,
 });
 const firstInput = ref(null);
 const newPath = ref('');
@@ -64,8 +85,18 @@ watch(
     draft.remoteChecks = Object.fromEntries(
       (props.repo.remotes ?? []).map((r) => [r.name, r.checked])
     );
+    actionKeys.value = [
+      ...new Set([
+        ...BUILTIN_ACTIONS,
+        ...Object.keys(props.repo.actions ?? {}),
+        ...Object.keys(props.repo.actionOverrides ?? {}),
+      ]),
+    ];
+    removedActions.value = [];
+    addingAction.value = false;
+    draft.storeInRepo = false;
     draft.actionOverrides = Object.fromEntries(
-      ACTION_KEYS.map((key) => [
+      actionKeys.value.map((key) => [
         key,
         (props.repo.actionOverrides?.[key] ?? []).map((s) => ({ ...s })),
       ])
@@ -100,8 +131,45 @@ function previewFor(key) {
 // explicit override saved for that action — a quick "this one's customized" signal without
 // having to click into every section.
 const railHasOverride = computed(() =>
-  Object.fromEntries(ACTION_KEYS.map((key) => [key, draft.actionOverrides[key].length > 0]))
+  Object.fromEntries(actionKeys.value.map((key) => [key, (draft.actionOverrides[key]?.length ?? 0) > 0]))
 );
+
+async function startAddAction() {
+  addingAction.value = true;
+  newActionName.value = '';
+  newActionError.value = '';
+  await nextTick();
+  newActionInput.value?.focus();
+}
+
+function confirmAddAction() {
+  if (!addingAction.value) return; // already confirmed or cancelled (Esc) — blur fires afterwards
+  const key = newActionName.value.trim().toLowerCase();
+  if (!key) {
+    addingAction.value = false;
+    return;
+  }
+  if (!ACTION_NAME.test(key)) {
+    newActionError.value = 'Lowercase letters, digits and dashes, starting with a letter.';
+    return;
+  }
+  if (RESERVED.includes(key) || actionKeys.value.includes(key)) {
+    newActionError.value = `“${key}” already exists.`;
+    return;
+  }
+  actionKeys.value.push(key);
+  removedActions.value = removedActions.value.filter((k) => k !== key);
+  draft.actionOverrides[key] = [];
+  addingAction.value = false;
+  activeSection.value = key;
+}
+
+function removeAction(key) {
+  actionKeys.value = actionKeys.value.filter((k) => k !== key);
+  delete draft.actionOverrides[key];
+  if (!removedActions.value.includes(key)) removedActions.value.push(key);
+  activeSection.value = 'about';
+}
 
 // Mirrors the main process's normalization (normalizeSubpath in electron/lib/patch-validation.js)
 // so the list looks right before Save — the main process is still the authority and
@@ -155,8 +223,12 @@ function save() {
     uncheckedRemotes: Object.entries(draft.remoteChecks)
       .filter(([, checked]) => !checked)
       .map(([name]) => name), // Object.entries keys are always plain strings
-    actionOverrides: Object.fromEntries(
-      ACTION_KEYS.map((key) => [
+    // Only sent when it's actually asked for: once the file exists the main process uses it anyway.
+    ...(draft.storeInRepo ? { storeInRepo: true } : {}),
+    actionOverrides: Object.fromEntries([
+      // A custom action deleted in this edit is sent as [] so its stored steps are cleared too.
+      ...removedActions.value.map((key) => [key, []]),
+      ...actionKeys.value.map((key) => [
         key,
         // Each step is itself an object ({name, cwd, command}), so filtering the array isn't
         // enough — every surviving step needs rebuilding into a plain object too, or the ones
@@ -166,8 +238,8 @@ function save() {
         draft.actionOverrides[key]
           .filter((s) => s.command.trim())
           .map((s) => ({ name: s.name, cwd: s.cwd, command: s.command })),
-      ])
-    ),
+      ]),
+    ]),
   });
   close();
 }
@@ -191,6 +263,19 @@ function save() {
             {{ item.label }}
             <span v-if="railHasOverride[item.key]" class="rail-dot" title="Custom override set"></span>
           </button>
+          <div v-if="addingAction" class="rail-add">
+            <input
+              ref="newActionInput"
+              v-model="newActionName"
+              placeholder="pack, bench…"
+              spellcheck="false"
+              @keydown.enter.prevent="confirmAddAction"
+              @keydown.esc.prevent="addingAction = false"
+              @blur="confirmAddAction"
+            />
+            <span v-if="newActionError" class="rail-add-error">{{ newActionError }}</span>
+          </div>
+          <button v-else class="rail-item rail-new" @click="startAddAction">+ New action</button>
         </nav>
 
         <div class="edit-panel">
@@ -231,6 +316,10 @@ function save() {
           </section>
 
           <section v-else-if="activeSection === 'paths'" class="panel-section">
+            <p v-if="savesToFile" class="storage-note">
+              Saved in <code>{{ repoFile.file }}</code> in the repo — commit it to share these settings.
+            </p>
+            <p v-else-if="repoFile.error" class="storage-note error">{{ repoFile.error }}</p>
             <div class="field">
               <label>Tracked paths &amp; stack</label>
               <p class="field-hint">Status dots are shown per path below, each with its own auto-detected stack — override one by typing over its placeholder, or leave it blank to keep auto-detecting.</p>
@@ -279,18 +368,30 @@ function save() {
           </section>
 
           <section v-else class="panel-section">
+            <p v-if="savesToFile" class="storage-note">
+              Saved in <code>{{ repoFile.file }}</code> in the repo — commit it to share these settings.
+            </p>
+            <p v-else-if="repoFile.error" class="storage-note error">{{ repoFile.error }}</p>
             <div class="field">
-              <label>{{ RAIL_ITEMS.find((i) => i.key === activeSection).label }}</label>
+              <div class="section-head">
+                <label>{{ label(activeSection) }}</label>
+                <button
+                  v-if="!BUILTIN_ACTIONS.includes(activeSection)"
+                  type="button"
+                  class="link-danger"
+                  @click="removeAction(activeSection)"
+                >Remove action</button>
+              </div>
               <p v-if="activeSection !== 'start'" class="field-hint">
                 Steps run in order, stopping at the first failure.
               </p>
               <p v-else class="field-hint">
-                Steps will run together and stay up until stopped, once sessions are supported.
+                Steps run together and stay up until stopped.
               </p>
               <StepListEditor
                 v-model="draft.actionOverrides[activeSection]"
                 :preview-steps="previewFor(activeSection)"
-                :empty-hint="EMPTY_HINTS[activeSection]"
+                :empty-hint="EMPTY_HINTS[activeSection] ?? EMPTY_HINTS.custom"
               />
             </div>
           </section>
@@ -298,6 +399,10 @@ function save() {
       </div>
 
       <div class="edit-actions">
+        <label v-if="!repoFile.present" class="store-in-repo" title="Tracked paths, stacks and action steps go to a file in the repo instead of this machine's database">
+          <input v-model="draft.storeInRepo" type="checkbox" />
+          Save paths &amp; actions in the repo (<code>.repocafe.json</code>)
+        </label>
         <button class="ghost" @click="close">Cancel</button>
         <button class="solid" @click="save">Save</button>
       </div>
@@ -549,6 +654,80 @@ label.remote-row {
   font: 500 11px var(--font-sans);
   color: var(--accent);
   flex: none;
+}
+
+.store-in-repo {
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font: 400 12px var(--font-sans);
+  color: var(--body-text);
+  cursor: pointer;
+}
+
+.store-in-repo code,
+.storage-note code {
+  font: 400 11.5px ui-monospace, 'IBM Plex Mono', monospace;
+}
+
+.storage-note {
+  margin: 0 0 14px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(179, 146, 104, 0.14);
+  font: 400 12px var(--font-sans);
+  color: var(--body-text);
+  line-height: 1.4;
+}
+
+.storage-note.error {
+  background: rgba(155, 60, 30, 0.1);
+  color: var(--critical);
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.link-danger {
+  border: none;
+  background: none;
+  padding: 0;
+  font: 500 11.5px var(--font-sans);
+  color: var(--critical);
+  cursor: pointer;
+}
+
+.rail-new {
+  color: var(--accent);
+  margin-top: 4px;
+}
+
+.rail-add {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.rail-add input {
+  width: 100%;
+  font: 400 12px ui-monospace, 'IBM Plex Mono', monospace;
+  color: var(--sidebar-text);
+  background: rgba(244, 240, 232, 0.08);
+  border: 1px solid rgba(244, 240, 232, 0.25);
+  border-radius: 6px;
+  padding: 6px 8px;
+  outline: none;
+}
+
+.rail-add-error {
+  font: 400 10.5px var(--font-sans);
+  color: #e8a27f;
+  line-height: 1.3;
 }
 
 .edit-actions {

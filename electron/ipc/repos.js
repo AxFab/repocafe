@@ -10,15 +10,45 @@ import {
   pushRemotesAndRefresh,
 } from '../lib/git-scanner.js';
 import { getCached, setCached, patchCachedRepo, invalidateCache, mapCached } from '../lib/cache.js';
-import { getRepoRow, updateRepoMeta, setActionOverride, getNamespaces, getStacks } from '../lib/db.js';
-import { validateRepoPatch } from '../lib/patch-validation.js';
+import {
+  getRepoRow,
+  updateRepoMeta,
+  setActionOverride,
+  getActionOverrideMap,
+  clearActionOverrides,
+  setTrustedConfigHash,
+  getNamespaces,
+  getStacks,
+} from '../lib/db.js';
+import { validateRepoPatch, isValidActionName } from '../lib/patch-validation.js';
+import { readRepoConfig, writeRepoConfig, repoConfigSummary, REPO_CONFIG_FILE } from '../lib/repo-config.js';
+import { actionMode } from '../lib/actions.js';
 import { startSession } from '../lib/session-manager.js';
 import { getConfig } from '../config.js';
 import { decorateRemotes } from '../lib/portals.js';
 
-// All four run through the session engine — test/build/deploy serially fail-fast, start in
-// parallel. See docs/actions.md.
-const SESSION_ACTIONS = ['test', 'build', 'deploy', 'start'];
+/**
+ * Paths and actions go to the repo's .repocafe.json when the user ticked "store in the repo", or
+ * when that file already exists (and parses). What's written is the full picture — the patch laid
+ * over what the file (or, the first time, the database) holds — so saving one section never drops
+ * the other. The local copies of the actions are then cleared: they'd only be shadowed. Writing
+ * the file through the app counts as approving its commands.
+ */
+function savePathsAndActionsToFile(repoPath, repoRow, repoConfig, patch) {
+  const fromFile = repoConfig.present && !repoConfig.error;
+  const base = {
+    trackedPaths: fromFile && repoConfig.trackedPaths ? repoConfig.trackedPaths : repoRow.trackedPaths,
+    pathStacks: fromFile && repoConfig.trackedPaths ? repoConfig.pathStacks : repoRow.pathStacks,
+    actionOverrides: { ...getActionOverrideMap(repoPath), ...(fromFile ? repoConfig.actions ?? {} : {}) },
+  };
+  const written = writeRepoConfig(repoPath, {
+    trackedPaths: patch.trackedPaths ?? base.trackedPaths,
+    pathStacks: patch.pathStacks ?? base.pathStacks,
+    actionOverrides: { ...base.actionOverrides, ...(patch.actionOverrides ?? {}) },
+  });
+  setTrustedConfigHash(repoPath, written.actionsHash);
+  clearActionOverrides(repoPath);
+}
 
 // Every remote that leaves this file carries host/webUrl/portalId from the current portals
 // config (see electron/lib/portals.js) — the scanner itself only knows about git.
@@ -76,22 +106,34 @@ export function registerRepoHandlers() {
     const config = getConfig();
     const validated = validateRepoPatch(body);
     if (validated.error) return { error: validated.error };
-    const { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides } =
+    const { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo } =
       validated.patch;
 
     const existing = getRepoRow(repoPath);
     if (!existing) return { error: 'Unknown repo. Run repos:scan first.' };
 
+    const repoConfig = readRepoConfig(repoPath);
+    const touchesFileSections = trackedPaths !== undefined || pathStacks !== undefined || actionOverrides !== undefined;
+    const toFile = storeInRepo === true || (repoConfig.present && !repoConfig.error);
+
+    if (toFile && touchesFileSections) {
+      if (repoConfig.error) return { error: `${repoConfig.error} — fix it before saving to it.` };
+      try {
+        savePathsAndActionsToFile(repoPath, existing, repoConfig, { trackedPaths, pathStacks, actionOverrides });
+      } catch (err) {
+        return { error: `Couldn't write ${REPO_CONFIG_FILE}: ${err.message}` };
+      }
+    }
+
     const updated = updateRepoMeta(repoPath, {
       priority,
       notes,
       namespace,
-      trackedPaths,
       uncheckedRemotes,
-      pathStacks,
+      ...(toFile ? {} : { trackedPaths, pathStacks }),
     });
 
-    if (actionOverrides !== undefined) {
+    if (actionOverrides !== undefined && !toFile) {
       for (const [key, steps] of Object.entries(actionOverrides)) {
         setActionOverride(repoPath, key, steps);
       }
@@ -101,17 +143,10 @@ export function registerRepoHandlers() {
       priority: updated.priority,
       notes: updated.notes,
       namespace: updated.namespace,
-      trackedPaths: updated.trackedPaths,
       uncheckedRemotes: updated.uncheckedRemotes,
-      pathStacks: updated.pathStacks,
     };
 
-    if (
-      trackedPaths !== undefined ||
-      uncheckedRemotes !== undefined ||
-      pathStacks !== undefined ||
-      actionOverrides !== undefined
-    ) {
+    if (touchesFileSections || uncheckedRemotes !== undefined) {
       const status = await recomputeRepoStatus(
         repoPath,
         updated.trackedPaths,
@@ -193,7 +228,7 @@ export function registerRepoHandlers() {
       };
     }
 
-    if (!SESSION_ACTIONS.includes(actionKey)) {
+    if (!isValidActionName(actionKey)) {
       return { error: `Unknown action "${actionKey}"` };
     }
 
@@ -212,7 +247,22 @@ export function registerRepoHandlers() {
       return { error: `No steps configured for action "${actionKey}" on this repo` };
     }
 
-    const mode = actionKey === 'start' ? 'parallel' : 'serial';
+    // Commands that come from the repo's own .repocafe.json run only once the user has approved
+    // that exact version of the file's actions — a clone, a pull or a branch switch can change
+    // them. The renderer shows every command and calls repos:trustConfig with the hash it showed.
+    if (before.actionSources[actionKey] === 'repo' && !before.repoConfig.trusted) {
+      const config = readRepoConfig(repoPath);
+      const commands = Object.entries(config.actions ?? {}).flatMap(([action, list]) =>
+        list.map((s) => ({ action, name: s.name, cwd: s.cwd, command: s.command }))
+      );
+      return {
+        error: `${REPO_CONFIG_FILE} defines commands that haven't been approved yet.`,
+        needsTrust: true,
+        trust: { repoPath, repoName: repoRow.name, action: actionKey, file: REPO_CONFIG_FILE, hash: config.actionsHash, commands },
+      };
+    }
+
+    const mode = actionMode(actionKey);
     const result = startSession({
       repoPath,
       repoName: repoRow.name,
@@ -229,5 +279,21 @@ export function registerRepoHandlers() {
     }
 
     return { action: actionKey, session: result.session };
+  });
+
+  // Approves the actions of a repo's .repocafe.json — only the version the user was shown: if the
+  // file changed in between, the hash no longer matches and nothing is approved.
+  ipcMain.handle('repos:trustConfig', (event, repoPath, hash) => {
+    const row = getRepoRow(repoPath);
+    if (!row) return { error: 'Unknown repo.' };
+    const config = readRepoConfig(repoPath);
+    if (config.error) return { error: config.error };
+    if (!config.actionsHash || config.actionsHash !== hash) {
+      return { error: `${REPO_CONFIG_FILE} changed since it was shown — review it again.` };
+    }
+    setTrustedConfigHash(repoPath, hash);
+    const summary = repoConfigSummary(config, hash);
+    patchCachedRepo(repoPath, { repoConfig: summary });
+    return { ok: true, repoConfig: summary };
   });
 }

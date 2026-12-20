@@ -141,6 +141,11 @@ async function onSaveEdit(patch) {
           class="repo-priority"
           :class="repo.priority"
         >{{ repo.priority.toUpperCase() }}</span>
+        <span
+          v-if="repo.repoConfig?.error"
+          class="config-warning"
+          :title="`${repo.repoConfig.error} — ignored until fixed; this machine's settings are used meanwhile.`"
+        >.repocafe.json invalid</span>
       </span>
       <span class="repo-status">{{ statusLine }}</span>
 
@@ -309,6 +314,13 @@ async function onSaveEdit(patch) {
 }
 .status-badge.stale {
   color: var(--muted);
+}
+
+.config-warning {
+  font: 600 10.5px var(--font-sans);
+  color: var(--critical);
+  border-bottom: 1px dotted currentColor;
+  cursor: help;
 }
 
 .repo-status {
