@@ -68,7 +68,6 @@ export const DEFAULT_PORTALS = [
 function defaultConfig() {
   return {
     scanRoots: [path.join(os.homedir(), 'code')],
-    cacheTTL: 300,
     // Default command per stack for the two actions that vary by stack (see docs/actions.md).
     // A repo-level override always wins; a stack with no entry here simply contributes no step —
     // there's no universal "build" for every stack (python, notably, has none by default).
@@ -98,6 +97,9 @@ function defaultConfig() {
     },
     openWith: defaultOpenWith(),
     portals: DEFAULT_PORTALS.map((p) => ({ ...p })),
+    // Extra author identities (emails or names) counted as "me" by the activity journal, on top
+    // of each repo's own user.email.
+    activityAuthors: [],
   };
 }
 
@@ -136,6 +138,7 @@ export function mergeWithDefaults(parsed) {
     },
     openWith: { ...defaults.openWith, ...(rest.openWith || {}) },
     portals: Array.isArray(rest.portals) ? rest.portals : defaults.portals,
+    activityAuthors: Array.isArray(rest.activityAuthors) ? rest.activityAuthors.filter((a) => typeof a === 'string') : [],
   };
 }
 

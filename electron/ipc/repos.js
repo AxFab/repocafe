@@ -2,7 +2,8 @@
 // action (test/build/deploy/start) — everything reachable through repos:runAction. Actually
 // *watching* a session once started (live output, stop/restart/close) is sessions.js's job — repo
 // concerns and session concerns stay in separate files.
-import { ipcMain } from 'electron';
+import { ipcMain, BrowserWindow } from 'electron';
+import { createRepoWatcher } from '../lib/watcher.js';
 import {
   scanRepos,
   recomputeRepoStatus,
@@ -95,6 +96,60 @@ function withLinks(remotes) {
   return decorateRemotes(remotes, getConfig().portals);
 }
 
+function broadcast(channel, payload) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(channel, payload);
+  }
+}
+
+// ---- Live updates -------------------------------------------------------------------------
+// Each non-archived repo's git directory is watched (lib/watcher.js). A change recomputes that one
+// repo, patches the cache and pushes the new status to the window as `repos:updated`. The cached
+// list therefore never expires: "Scan now" is only needed to discover new repos (or after editing
+// files with a tool that never touches the index — the window also refreshes on focus).
+const refreshing = new Map(); // repoPath -> Promise, so a burst of events runs one refresh at a time
+const pendingAgain = new Set();
+
+async function refreshRepo(repoPath) {
+  if (refreshing.has(repoPath)) {
+    pendingAgain.add(repoPath); // something changed while we were reading — read once more after
+    return refreshing.get(repoPath);
+  }
+  const run = (async () => {
+    const row = getRepoRow(repoPath);
+    if (!row) return;
+    const status = await recomputeRepoStatus(
+      repoPath,
+      row.trackedPaths,
+      row.uncheckedRemotes,
+      row.pathStacks,
+      getConfig().stackDefaults
+    );
+    const patch = { ...status, remotes: withLinks(status.remotes) };
+    patchCachedRepo(repoPath, patch);
+    broadcast('repos:updated', { path: repoPath, status: patch });
+  })().finally(() => {
+    refreshing.delete(repoPath);
+    if (pendingAgain.delete(repoPath)) refreshRepo(repoPath);
+  });
+  refreshing.set(repoPath, run);
+  return run;
+}
+
+const watcher = createRepoWatcher((repoPath) => refreshRepo(repoPath).catch(() => {}), {
+  onError: (repoPath, err) => console.warn(`[repocafe] not watching ${repoPath}: ${err.message}`),
+});
+
+/** Watches exactly the cached, non-archived repos. */
+function syncWatchers() {
+  const repos = getCached() ?? [];
+  watcher.sync(repos.filter((r) => !r.archived).map((r) => r.path));
+}
+
+export function stopWatching() {
+  watcher.close();
+}
+
 async function scanAll() {
   const config = getConfig();
   const repos = await scanRepos({
@@ -103,7 +158,8 @@ async function scanAll() {
     stackDefaults: config.stackDefaults,
   });
   const decorated = repos.map((r) => ({ ...r, remotes: withLinks(r.remotes) }));
-  setCached(decorated, config.cacheTTL);
+  setCached(decorated, Infinity); // kept fresh by the watchers, not by expiry
+  syncWatchers();
   return decorated;
 }
 
@@ -119,6 +175,14 @@ export function registerRepoHandlers() {
     return { repos: await scanAll(), cached: false };
   });
 
+  // Re-reads the status of every listed (non-archived) repo without walking the scan folders —
+  // what the window asks for when it regains focus, to catch edits the watchers can't see.
+  ipcMain.handle('repos:refreshAll', async () => {
+    const repos = (getCached() ?? []).filter((r) => !r.archived);
+    await Promise.all(repos.map((r) => refreshRepo(r.path).catch(() => {})));
+    return { refreshed: repos.length };
+  });
+
   ipcMain.handle('repos:scan', async () => {
     invalidateCache();
     const repos = await scanAll();
@@ -132,7 +196,6 @@ export function registerRepoHandlers() {
     const config = getConfig();
     return {
       scanRoots: config.scanRoots,
-      cacheTTL: config.cacheTTL,
       stackDefaults: config.stackDefaults,
       ignoredFolders: config.ignoredFolders,
       terminal: config.terminal,
@@ -199,6 +262,7 @@ export function registerRepoHandlers() {
     }
 
     patchCachedRepo(repoPath, cachePatch);
+    if (archived !== undefined) syncWatchers(); // archiving stops watching, unarchiving resumes
     return { repo: { ...updated, ...cachePatch } };
   });
 
@@ -291,7 +355,7 @@ export function registerRepoHandlers() {
     });
 
     if (result.error) {
-      // conflict: true means the global one-session rule refused this (see docs/actions.md) —
+      // conflict: true means this repo already has a session running (one per repo, see docs/actions.md) —
       // the renderer can offer "reveal the panel" using the conflicting session included here.
       return { error: result.error, session: result.session ?? null, conflict: !!result.conflict };
     }

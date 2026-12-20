@@ -1,60 +1,53 @@
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
-// Module-scoped, singleton — there is at most one session app-wide (see docs/actions.md's
-// concurrency rule), so this mirrors that directly instead of pretending each component has its
-// own. `current` is the full replay-shaped session (steps carry `.lines`), or null when idle.
+// Module-scoped: every open session (one per repo at most, several across repos — see
+// docs/actions.md's concurrency rule), plus which one the terminal panel shows. `session` is that
+// shown session, full replay-shaped (steps carry `.lines`), or null when there are none.
 //
-// Talks to the main process over IPC (window.repocafe, exposed by electron/preload.cjs) — see
-// docs/architecture.md. There's no reconnect path on purpose: IPC listeners don't drop and
-// reconnect the way a network connection does; the only case is a full renderer reload, which
-// just re-runs connect() from scratch — already handled below.
-const current = ref(null);
+// Talks to the main process over IPC (window.repocafe, exposed by electron/preload.cjs). There's
+// no reconnect path on purpose: IPC listeners don't drop the way a network connection does; a full
+// renderer reload just re-runs connect() from scratch.
+const sessions = ref({}); // id -> replay-shaped session
+const activeId = ref(null);
 const panelOpen = ref(false);
 const lastError = ref(''); // e.g. a conflict message, shown briefly near the trigger button
 // { repoPath, repoName, action, file, hash, commands } while .repocafe.json commands await approval.
 const trustRequest = ref(null);
 // Shared with App.vue so the main content area can reserve space for the panel (it's fixed-
-// position so it can stay full-height and float above scrolling content, but that means nothing
-// pushes the page's own layout out of the way for it automatically — App.vue has to do that
-// itself using this value, or the panel just overlaps whatever was underneath it).
+// position, so App.vue has to push its own layout out of the way using this value).
 const panelWidth = ref(440);
 
+const sessionList = computed(() => Object.values(sessions.value).sort((a, b) => a.id - b.id));
+const current = computed(() => sessions.value[activeId.value] ?? sessionList.value.at(-1) ?? null);
+const runningCount = computed(() => sessionList.value.filter((x) => x.status === 'running').length);
+
 let connected = false;
-// Mirrors config.terminal.ringBufferLines (see electron/lib/session-manager.js) — the main process
-// caps its own buffer at this, but a renderer that's been streaming the whole time never gets a
-// fresh capped array from the main process, only individual 'line' events, so it has to enforce
-// the same cap itself or a long-lived `start` session (the exact case this exists for — it never
-// stops on its own) would grow the window's memory without bound. Refreshed from
-// window.repocafe.getConfig() once on connect().
+// Mirrors config.terminal.ringBufferLines — the renderer only ever receives individual 'line'
+// events, so it caps its own copy too, or a long-lived `start` session would grow without bound.
 let ringBufferLines = 10000;
 
-function findStep(stepId) {
-  return current.value?.steps.find((s) => s.id === stepId);
-}
-
-/** Merges a lightweight status event (session/step metadata, no lines) into the local replay-
- *  shaped state — a step already known keeps its accumulated `.lines`; a step that's new to us
- *  (shouldn't normally happen, since replay() runs before the stream opens) starts empty. */
+/** Merges a lightweight status event (no lines) into the local state — known steps keep their
+ *  accumulated `.lines`; a session that's new to us starts empty. */
 function applyStatus(meta) {
-  if (!meta) {
-    current.value = null;
-    return;
-  }
-  if (!current.value || current.value.id !== meta.id) {
-    current.value = { ...meta, steps: meta.steps.map((s) => ({ ...s, lines: [] })) };
-    return;
-  }
-  const prevLines = Object.fromEntries(current.value.steps.map((s) => [s.id, s.lines]));
-  current.value = {
-    ...current.value,
-    status: meta.status,
-    finishedAt: meta.finishedAt,
-    steps: meta.steps.map((s) => ({ ...s, lines: prevLines[s.id] ?? [] })),
+  if (!meta) return;
+  const known = sessions.value[meta.id];
+  const prevLines = Object.fromEntries((known?.steps ?? []).map((st) => [st.id, st.lines]));
+  sessions.value = {
+    ...sessions.value,
+    [meta.id]: { ...meta, steps: meta.steps.map((st) => ({ ...st, lines: prevLines[st.id] ?? [] })) },
   };
 }
 
-function applyLine({ stepId, line }) {
-  const step = findStep(stepId);
+function applyRemoved({ id }) {
+  const next = { ...sessions.value };
+  delete next[id];
+  sessions.value = next;
+  if (activeId.value === id) activeId.value = sessionList.value.at(-1)?.id ?? null;
+  if (sessionList.value.length === 0) panelOpen.value = false;
+}
+
+function applyLine({ sessionId, stepId, line }) {
+  const step = sessions.value[sessionId]?.steps.find((st) => st.id === stepId);
   if (!step) return;
   step.lines.push(line);
   if (step.lines.length > ringBufferLines) {
@@ -62,9 +55,8 @@ function applyLine({ stepId, line }) {
   }
 }
 
-/** Connects once per page load: replays whatever session already exists (e.g. a `start` session
- *  left running from before a reload — sessions are main-process-owned, see docs/actions.md),
- *  then subscribes to live events. Safe to call more than once; only the first call does anything. */
+/** Connects once per page load: replays every session that already exists (sessions are
+ *  main-process-owned, they survive a reload), then subscribes to live events. */
 async function connect() {
   if (connected) return;
   connected = true;
@@ -77,16 +69,31 @@ async function connect() {
   }
 
   try {
-    const replay = await window.repocafe.getSessionReplay();
-    current.value = replay;
-    if (current.value?.status === 'running') panelOpen.value = true;
+    const replay = (await window.repocafe.getSessionReplay()) ?? [];
+    sessions.value = Object.fromEntries(replay.map((x) => [x.id, x]));
+    const running = replay.filter((x) => x.status === 'running');
+    if (running.length) {
+      activeId.value = running.at(-1).id;
+      panelOpen.value = true;
+    }
   } catch {
-    // Non-fatal — whatever we already had stays on screen; the next status/line event will
-    // catch things up.
+    // Non-fatal — the next status/line event will catch things up.
   }
 
   window.repocafe.onSessionStatus(applyStatus);
   window.repocafe.onSessionLine(applyLine);
+  window.repocafe.onSessionRemoved?.(applyRemoved);
+}
+
+/** Shows one session in the panel. */
+function showSession(id) {
+  activeId.value = id;
+  panelOpen.value = true;
+}
+
+/** The session of a repo, if it has one on screen. */
+function sessionOf(repoPath) {
+  return sessionList.value.find((x) => x.repoPath === repoPath) ?? null;
 }
 
 /** Starts an action for a repo. Returns the raw IPC result so callers (ActionsMenu, for
@@ -104,12 +111,10 @@ async function startAction(repoPath, actionKey) {
 
   if (data.session && !data.error) {
     applyStatus(data.session);
-    // A brand-new session has no history to replay (we were already subscribed) — safe to trust
-    // applyStatus's "unknown session id" branch, which starts every step's lines at [].
-    panelOpen.value = true;
+    showSession(data.session.id);
     lastError.value = '';
   } else if (data.conflict) {
-    lastError.value = data.error || 'A session is already running.';
+    lastError.value = data.error || 'This repo already has a session running.';
   } else if (data.error) {
     lastError.value = data.error;
   }
@@ -117,20 +122,22 @@ async function startAction(repoPath, actionKey) {
   return { ok: !data.error, data };
 }
 
-async function stopSession() {
-  await window.repocafe.stopSession();
+// `id` defaults to the shown session; anything that isn't an id (a click event, when used as a
+// bare @click handler) is ignored rather than sent over IPC.
+const sessionIdOr = (id) => (typeof id === 'number' ? id : current.value?.id);
+
+async function stopSession(id) {
+  await window.repocafe.stopSession(sessionIdOr(id));
 }
 
 async function restartStep(stepId) {
   await window.repocafe.restartSessionStep(stepId);
 }
 
-async function closeSession() {
-  const result = await window.repocafe.closeSession();
-  if (!result.error) {
-    current.value = null;
-    panelOpen.value = false;
-  }
+async function closeSession(id) {
+  const target = sessionIdOr(id);
+  const result = await window.repocafe.closeSession(target);
+  if (!result.error) applyRemoved({ id: target });
 }
 
 /** Approves the pending .repocafe.json commands and runs the action that asked for them. */
@@ -151,6 +158,10 @@ export function useSession() {
     trustRequest,
     approveTrustRequest,
     session: current,
+    sessions: sessionList,
+    runningCount,
+    showSession,
+    sessionOf,
     panelOpen,
     panelWidth,
     lastError,

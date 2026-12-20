@@ -6,6 +6,10 @@ import SettingsView from './components/SettingsView.vue';
 import CommandPalette from './components/CommandPalette.vue';
 import TrustDialog from './components/TrustDialog.vue';
 import BulkActions from './components/BulkActions.vue';
+import DiskView from './components/DiskView.vue';
+import ActivityView from './components/ActivityView.vue';
+import { useDisk } from './composables/useDisk.js';
+import { formatBytes } from './lib/bytes.js';
 import Icon from './components/Icon.vue';
 import { useRepos } from './composables/useRepos.js';
 import { useSession } from './composables/useSession.js';
@@ -24,8 +28,10 @@ const {
   scanNow,
   fetchNamespaces,
   fetchStacks,
+  subscribeLive,
+  refreshOnFocus,
 } = useRepos();
-const { session, panelOpen, panelWidth, connect: connectSession } = useSession();
+const { session, sessions, runningCount, panelOpen, panelWidth, connect: connectSession } = useSession();
 const { settings, notice, loadSettings } = useSettings();
 
 const paletteOpen = ref(false);
@@ -49,6 +55,11 @@ const SESSION_STATUS_WORD = {
 
 const sessionPillText = computed(() => {
   if (!session.value) return 'No session running';
+  if (sessions.value.length > 1) {
+    return runningCount.value
+      ? `${runningCount.value} of ${sessions.value.length} sessions running`
+      : `${sessions.value.length} sessions`;
+  }
   const word = SESSION_STATUS_WORD[session.value.status] ?? session.value.status;
   return `${session.value.repoName} — ${session.value.action} ${word}`;
 });
@@ -60,6 +71,13 @@ function openSessionPanel() {
 // A filter is one of the built-in views, a namespace, or one scan folder — or the Settings screen.
 const activeFilter = ref({ type: 'view', key: 'all' }); // { type: 'view'|'namespace'|'root'|'settings', key }
 const showingSettings = computed(() => activeFilter.value.type === 'settings');
+// Settings, Activity and Disk are screens of their own, not filtered repo lists.
+const showingScreen = computed(() => ['settings', 'screen'].includes(activeFilter.value.type));
+const { totalFreeable, loadDisk } = useDisk();
+
+function openScreen(key) {
+  activeFilter.value = { type: 'screen', key };
+}
 const sortBy = ref('priority'); // 'priority' | 'recent'
 
 const NAV_ITEMS = [
@@ -128,6 +146,18 @@ const namespaceCounts = computed(() => {
 const sectionCopy = computed(() => {
   if (activeFilter.value.type === 'settings') {
     return { title: 'Settings', desc: 'Where RepoCafé looks for repositories, and how it opens them.' };
+  }
+  if (activeFilter.value.type === 'screen') {
+    return {
+      activity: {
+        title: 'Activity',
+        desc: 'What you committed, where and when — across every repo, every branch.',
+      },
+      disk: {
+        title: 'Disk space',
+        desc: 'Dependencies and build output kept in each repo, by stack — and freeing them.',
+      },
+    }[activeFilter.value.key];
   }
   if (activeFilter.value.type === 'root') {
     return { title: rootLabel(activeFilter.value.key), desc: activeFilter.value.key };
@@ -211,7 +241,7 @@ function onGlobalKeydown(e) {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     paletteOpen.value = !paletteOpen.value;
-  } else if (e.key === '/' && !isTyping(e.target) && !paletteOpen.value && !showingSettings.value) {
+  } else if (e.key === '/' && !isTyping(e.target) && !paletteOpen.value && !showingScreen.value) {
     e.preventDefault();
     searchInput.value?.focus();
   }
@@ -230,10 +260,16 @@ onMounted(() => {
   fetchStacks();
   loadSettings();
   connectSession();
+  subscribeLive();
+  loadDisk().catch(() => {});
   window.addEventListener('keydown', onGlobalKeydown);
+  window.addEventListener('focus', refreshOnFocus);
 });
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown);
+  window.removeEventListener('focus', refreshOnFocus);
+});
 </script>
 
 <template>
@@ -290,6 +326,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
         </nav>
       </div>
 
+      <div class="nav-section">
+        <span class="nav-section-label">Insights</span>
+        <nav class="nav">
+          <button
+            class="nav-item"
+            :class="{ active: activeFilter.type === 'screen' && activeFilter.key === 'activity' }"
+            @click="openScreen('activity')"
+          >
+            Activity
+          </button>
+          <button
+            class="nav-item"
+            :class="{ active: activeFilter.type === 'screen' && activeFilter.key === 'disk' }"
+            @click="openScreen('disk')"
+          >
+            Disk space
+            <span v-if="totalFreeable" class="nav-count">{{ formatBytes(totalFreeable) }}</span>
+          </button>
+        </nav>
+      </div>
+
       <div class="sidebar-footer">
         <button class="palette-btn" title="Open a repo (⌘K)" @click="paletteOpen = true">
           <Icon name="search" />
@@ -306,7 +363,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
         </button>
         <button
           class="session-pill"
-          :class="session ? session.status : 'idle'"
+          :class="runningCount ? 'running' : session ? session.status : 'idle'"
           :disabled="!session"
           @click="openSessionPanel"
         >
@@ -325,7 +382,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
     <main class="content" :style="contentStyle">
       <div class="content-header">
         <span class="content-title">{{ sectionCopy.title }}</span>
-        <template v-if="!showingSettings">
+        <template v-if="!showingScreen">
           <BulkActions
             v-if="!(activeFilter.type === 'view' && activeFilter.key === 'archived')"
             :repos="bulkRepos"
@@ -357,6 +414,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
       <p class="content-desc">{{ sectionCopy.desc }}</p>
 
       <SettingsView v-if="showingSettings" />
+      <ActivityView
+        v-else-if="activeFilter.type === 'screen' && activeFilter.key === 'activity'"
+        @open-settings="openSettings"
+      />
+      <DiskView v-else-if="activeFilter.type === 'screen' && activeFilter.key === 'disk'" />
 
       <template v-else>
         <p v-if="error" class="error-banner">{{ error }}</p>
@@ -629,11 +691,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
 .content-header {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
+  row-gap: 10px;
   justify-content: space-between;
   margin-bottom: 6px;
 }
 
 .content-title {
+  white-space: nowrap;
   font: 400 26px var(--font-serif);
   color: var(--ink);
 }
@@ -739,6 +804,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
 }
 
 .sort-select {
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 6px;

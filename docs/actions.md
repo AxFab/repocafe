@@ -127,21 +127,17 @@ No streaming needed for something that finishes in a few seconds.
 spawns each step's process and pushes its output live to every open window as IPC events
 (`session:status`, `session:line` — see `electron/ipc/sessions.js`); the renderer just listens.
 
-Concurrency rule: **one active session, full stop** — across the entire app, regardless of
-repo. Not per-repo, not per-action. This is a single-user local tool, not a CI matrix — one
-machine's CPU, RAM, and often the same ports are shared by everything RepoCafé spawns, no matter
-which repo it belongs to, so a per-repo limit wouldn't actually protect against contention, it'd
-just allow several unrelated dev-server stacks to slow each other down at once. Global also keeps
-the "is something running" question binary instead of a count you have to interpret, and means
-there's exactly one place to look, one thing to stop. If two independent dev environments
-genuinely need to run at once, that's what a plain terminal outside RepoCafé is for — the tool
-doesn't have to be the only way to run something.
+Concurrency rule: **one running session per repo**, any number across repos. The common case
+it serves: the front of one project and the API of another, running side by side. (It used to be
+one session for the whole app, which forced a plain terminal for exactly that case.) Within a repo
+one is still the limit — two actions sharing a working tree, a port and a node_modules would step
+on each other, and "which test run is this" would stop being obvious.
 
-Starting a second session action while one is already running (any repo, any action) is refused
-with a warning and a one-click way to reveal the panel — there's no ambiguity about which session
-it means, since there's only ever one. This rule only gates session actions; `push`/`fetch` stay
-outside it entirely and can run for any repo at any time, since they're quick, transient, and
-don't hold a session slot.
+Starting an action in a repo that already has a session running is refused with a message naming
+it, and the refusal carries that session so the UI can reveal it. Starting one in a repo whose
+session has finished replaces that session (`session:removed` goes out for the old one). This rule
+only gates session actions; `push`/`fetch`/`pull` stay outside it, and can run anytime. Step ids
+are unique across sessions, so restarting a step needs no session id; stop and close take one.
 
 Sessions are main-process-owned, not window-owned. Reloading the window or navigating to another
 repo does not stop anything — that's the whole point, it's how you leave a dev environment
@@ -202,8 +198,9 @@ read-only/no-input mode by simply not wiring up its input handler.
 Right-docked, full viewport height. Resizable width via a drag handle on its left edge, from a
 sane minimum up to ~80% of the screen — "slide-out" doesn't have to mean narrow.
 
-With only one session possible at a time, the panel has no outer tab strip for repos — it holds
-exactly one session's content: a header (repo name, action, status — running / finished / crashed
+With several sessions open, the panel shows a tab per session (repo + action, with a status dot)
+above the shown session; each repo row also gets a **▶ action** chip that brings its running
+session up, and the sidebar pill counts them ("1 of 2 sessions running"). The shown session has a header (repo name, action, status — running / finished / crashed
 — plus Stop and, for `start`, per-step Restart), and that session's steps underneath. A finished
 session's output just sits there until either explicitly closed or overwritten by the next
 session starting; a finished (non-running) session doesn't count against the concurrency rule

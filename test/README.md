@@ -55,9 +55,9 @@ files — but it does leak between tests inside one file, which is why the cache
 
 Deliberate gaps, in rough priority order — good first contributions:
 
-- `electron/lib/session-manager.js` — spawning, live line streaming, the output ring buffer,
-  stop/restart. Needs a fixture that spawns something harmless and chatty (`node -e` printing
-  lines) rather than a real build.
+- `electron/lib/session-manager.js` — several sessions, one per repo, stop/close and line routing
+  are covered (`test/unit/session-manager.test.js`); the ring-buffer cap and restarting a step
+  aren't yet.
 - `electron/lib/git-scanner.js`'s remote fan-out (`fetchRemotesAndRefresh`,
   `pushRemotesAndRefresh`) — doable offline against a bare repo used as a local remote, which is
   also the only way to cover the ahead/behind counts.

@@ -12,7 +12,7 @@ import {
   stopSession,
   restartStep,
   closeSession,
-  getSessionReplay,
+  getSessionsReplay,
   onSessionEvent,
 } from '../lib/session-manager.js';
 
@@ -27,9 +27,11 @@ export function registerSessionHandlers() {
   // own header comment), so there's exactly one of these subscriptions ever needed.
   onSessionEvent('status', (meta) => broadcast('session:status', meta));
   onSessionEvent('line', (payload) => broadcast('session:line', payload));
+  onSessionEvent('removed', (payload) => broadcast('session:removed', payload));
 
-  ipcMain.handle('session:getReplay', () => getSessionReplay());
-  ipcMain.handle('session:stop', () => stopSession());
+  // Every session (one per repo at most), each with its buffered lines.
+  ipcMain.handle('session:getReplay', () => getSessionsReplay());
+  ipcMain.handle('session:stop', (event, sessionId) => stopSession(sessionId));
   ipcMain.handle('session:restartStep', (event, stepId) => restartStep(stepId));
-  ipcMain.handle('session:close', () => closeSession());
+  ipcMain.handle('session:close', (event, sessionId) => closeSession(sessionId));
 }

@@ -122,6 +122,16 @@ per-platform build settings live in `build/` and the `"build"` key of `package.j
   show **↓N** when there are commits to pull.
 - Every row flags what exists only on this machine (**⚑ 2 unpushed branches · 1 stash**, **no
   remote**); click it for the details.
+- Rows update **live**: a commit, checkout, stage, fetch or stash anywhere shows up within a
+  second, no Scan now needed (Scan now finds new repos). Coming back to the window refreshes them
+  all, for edits git hasn't seen yet.
+- **Several sessions at once**, one per repo — the front of one project and the API of another.
+  The terminal panel gets a tab per session, and rows show **▶ start** while theirs runs.
+- **Disk space** measures each repo's dependencies and build output (node_modules, target,
+  bin/obj, dist… by stack) and frees them, starting with repos gone cold or archived. Only folders
+  git ignores and that hold no tracked file are ever deleted — permanently, after a confirmation.
+- **Activity** lists what you committed this week (or any period) across every repo and branch,
+  per day, repo and namespace — and copies it as text or Markdown for a timesheet.
 - RepoCafé never asks for a password: a fetch, push or pull that needs one fails at once and says
   why (**fetch failed** on the row, the reason and a fix in the report). Keep SSH keys in
   ssh-agent (macOS: `ssh-add --apple-use-keychain ~/.ssh/id_ed25519`) or HTTPS credentials in a
@@ -159,8 +169,8 @@ file-only, and take effect at the next launch:
 | `scanRoots` | Folders scanned for git repos (a legacy single `scanRoot` is still read) | `["~/code"]` |
 | `ignoredFolders` | Directory names never descended into | `["node_modules", ".git", "dist"]` |
 | `openWith.editor` / `.terminal` / `.files` | Command lines for the "open in…" buttons; `{path}` is the repo folder. Empty `files` means the system file manager; empty `editor`/`terminal` hides the button | per platform, see `electron/config.js` |
+| `activityAuthors` | Extra author identities (emails) the Activity journal counts as you, besides each repo's `user.email` | `[]` |
 | `portals` | `[{ name, host, webUrl, icon }]` — a remote whose host matches `host` (`*.example.com` for subdomains, or an SSH alias) opens at `webUrl`, a template using `{path}`, `{owner}`, `{repo}`, `{host}` | GitHub, GitLab, Bitbucket, Codeberg |
-| `cacheTTL` | Seconds the repo list is cached in memory | `300` |
 | `stackDefaults.test` / `.build` | Default command per detected stack (node/python/go/rust/Java/C/C#), used when a repo has no override | see `electron/config.js` |
 | `terminal.ringBufferLines` | Output lines kept per session step before older ones drop | `10000` |
 

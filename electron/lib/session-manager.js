@@ -1,9 +1,11 @@
 // The session engine described in docs/actions.md — spawns a resolved step list (test/build/
-// deploy run "serial", fail-fast; start runs "parallel", long-running), streams each step's
-// output into a capped ring buffer, and enforces the single-global-session concurrency rule.
+// deploy and custom actions run "serial", fail-fast; start runs "parallel", long-running), streams
+// each step's output into a capped ring buffer, and enforces the concurrency rule: at most one
+// running session per repo, any number across repos (the front of one project and the API of
+// another, side by side).
 //
-// State is entirely in-memory and singleton: this is a local, single-user tool, not a job queue,
-// so one process-wide `currentSession` is the whole model. Nothing here persists across a server
+// State is entirely in-memory: `sessions` holds every session still on screen, one per repo at
+// most — starting an action replaces that repo's finished session. Nothing persists across an app
 // restart — see docs/actions.md's "Execution model" for why that's an accepted tradeoff.
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -11,7 +13,7 @@ import { absoluteCwd } from './actions.js';
 
 const events = new EventEmitter();
 
-let currentSession = null;
+const sessions = new Map(); // id -> session
 let nextSessionId = 1;
 let nextStepId = 1;
 
@@ -23,7 +25,7 @@ function pushLine(session, step, line) {
   if (step.lines.length > session.ringBufferLines) {
     step.lines.splice(0, step.lines.length - session.ringBufferLines);
   }
-  events.emit('line', { stepId: step.id, line });
+  events.emit('line', { sessionId: session.id, stepId: step.id, line });
 }
 
 /** Wires one stdout/stderr stream into a step's ring buffer, carrying a partial trailing line
@@ -185,21 +187,44 @@ function requestStop(step) {
   }, STOP_GRACE_MS);
 }
 
+function sessionForRepo(repoPath) {
+  return [...sessions.values()].find((x) => x.repoPath === repoPath) ?? null;
+}
+
+function findStepAnywhere(stepId) {
+  for (const session of sessions.values()) {
+    const step = session.steps.find((x) => x.id === Number(stepId));
+    if (step) return { session, step };
+  }
+  return null;
+}
+
+function pickSession(sessionId) {
+  if (sessionId !== undefined && sessionId !== null) return sessions.get(Number(sessionId)) ?? null;
+  // Older callers pass nothing: the only session, if there's exactly one.
+  return sessions.size === 1 ? [...sessions.values()][0] : null;
+}
+
 /**
- * Starts a new session, refusing if one is already running (the global one-session rule from
- * docs/actions.md — this gate is the entire enforcement of it). A finished/failed/crashed/
- * stopped session is simply replaced, matching "sits there until closed or overwritten."
+ * Starts a new session, refusing if this repo already has one running (one per repo — any number
+ * across repos). A finished/failed/crashed/stopped session of the same repo is replaced, matching
+ * "sits there until closed or overwritten."
  */
 export function startSession({ repoPath, repoName, action, mode, steps, ringBufferLines }) {
-  if (currentSession && currentSession.status === 'running') {
+  const existing = sessionForRepo(repoPath);
+  if (existing && existing.status === 'running') {
     return {
-      error: 'A session is already running — stop it before starting another.',
+      error: `${repoName} already has a ${existing.action} session running — stop it first.`,
       conflict: true,
-      session: sessionMeta(currentSession),
+      session: sessionMeta(existing),
     };
   }
   if (!steps || steps.length === 0) {
     return { error: 'No steps to run.' };
+  }
+  if (existing) {
+    sessions.delete(existing.id);
+    events.emit('removed', { id: existing.id });
   }
 
   const session = {
@@ -213,14 +238,13 @@ export function startSession({ repoPath, repoName, action, mode, steps, ringBuff
     finishedAt: null,
     stopRequested: false,
     ringBufferLines: ringBufferLines || 10000,
-    steps: steps.map((s) => ({
+    steps: steps.map((st) => ({
       id: nextStepId++,
-      name: s.name,
-      cwd: s.cwd,
-      command: s.command,
+      name: st.name,
+      cwd: st.cwd,
+      command: st.command,
       // 'pending' for a serial step not yet reached (fail-fast may mean it never runs at all) —
-      // spawnStep() flips it to 'running' the moment it's actually spawned. Parallel (start)
-      // mode spawns every step immediately below, so this is momentary there.
+      // spawnStep() flips it to 'running' the moment it's actually spawned.
       status: 'pending',
       exitCode: null,
       startedAt: null,
@@ -232,7 +256,7 @@ export function startSession({ repoPath, repoName, action, mode, steps, ringBuff
       proc: null,
     })),
   };
-  currentSession = session;
+  sessions.set(session.id, session);
 
   if (mode === 'parallel') {
     for (const step of session.steps) spawnStep(session, step);
@@ -244,57 +268,67 @@ export function startSession({ repoPath, repoName, action, mode, steps, ringBuff
   return { session: sessionMeta(session) };
 }
 
-/** Stops every still-running step of the current session. A no-op if nothing is running. */
-export function stopSession() {
-  if (!currentSession) return { error: 'No active session.' };
-  currentSession.stopRequested = true;
-  const running = currentSession.steps.filter((s) => s.status === 'running');
+/** Stops every still-running step of one session. */
+export function stopSession(sessionId) {
+  const session = pickSession(sessionId);
+  if (!session) return { error: 'No such session.' };
+  session.stopRequested = true;
+  const running = session.steps.filter((x) => x.status === 'running');
   if (running.length === 0) {
-    finalizeSession(currentSession);
+    finalizeSession(session);
   } else {
     for (const step of running) requestStop(step);
   }
-  return { session: sessionMeta(currentSession) };
+  return { session: sessionMeta(session) };
 }
 
 /** Restarts one step of a running `start` session — stop-and-respawn, never for serial actions
- *  (see docs/actions.md: restart is scoped to start's own sub-processes). */
+ *  (see docs/actions.md: restart is scoped to start's own sub-processes). Step ids are unique
+ *  across sessions, so the step alone says which session. */
 export function restartStep(stepId) {
-  if (!currentSession) return { error: 'No active session.' };
-  if (currentSession.action !== 'start') {
+  const found = findStepAnywhere(stepId);
+  if (!found) return { error: 'Unknown step.' };
+  const { session, step } = found;
+  if (session.action !== 'start') {
     return { error: 'Only a start session supports restarting an individual step.' };
   }
-  const step = currentSession.steps.find((s) => s.id === Number(stepId));
-  if (!step) return { error: 'Unknown step.' };
-
   if (step.status === 'running') {
     step.restarting = true;
     requestStop(step);
   } else {
-    pushLine(currentSession, step, '--- restarted ---');
-    spawnStep(currentSession, step);
-    emitStatus(currentSession);
+    pushLine(session, step, '--- restarted ---');
+    spawnStep(session, step);
+    emitStatus(session);
   }
-  return { session: sessionMeta(currentSession) };
+  return { session: sessionMeta(session) };
 }
 
-/** Clears a finished/stopped/crashed/failed session so the panel can go idle. Refuses while a
- *  session is still running — Stop it first. */
-export function closeSession() {
-  if (currentSession && currentSession.status === 'running') {
+/** Removes a finished/stopped/crashed/failed session. Refuses while it's still running. */
+export function closeSession(sessionId) {
+  const session = pickSession(sessionId);
+  if (!session) return { ok: true };
+  if (session.status === 'running') {
     return { error: 'Session is still running — stop it first.' };
   }
-  currentSession = null;
-  events.emit('status', null);
+  sessions.delete(session.id);
+  events.emit('removed', { id: session.id });
   return { ok: true };
 }
 
-export function getSessionMeta() {
-  return sessionMeta(currentSession);
+/** Every session's metadata, oldest first. */
+export function getSessionsMeta() {
+  return [...sessions.values()].map(sessionMeta);
 }
 
-export function getSessionReplay() {
-  return sessionReplay(currentSession);
+/** Every session with its buffered lines — what a (re)attaching window replays. */
+export function getSessionsReplay() {
+  return [...sessions.values()].map(sessionReplay);
+}
+
+/** The running session of a repo, if any. */
+export function getRunningSessionFor(repoPath) {
+  const session = sessionForRepo(repoPath);
+  return session?.status === 'running' ? sessionMeta(session) : null;
 }
 
 export function onSessionEvent(eventName, handler) {
@@ -302,11 +336,12 @@ export function onSessionEvent(eventName, handler) {
   return () => events.off(eventName, handler);
 }
 
-/** Called on server shutdown so a RepoCafé restart doesn't leave orphaned dev servers holding
- *  ports open — see docs/actions.md's execution model. */
+/** Called on app quit so a RepoCafé restart doesn't leave orphaned dev servers holding ports
+ *  open — see docs/actions.md's execution model. */
 export function killAllSessionProcesses() {
-  if (!currentSession) return;
-  for (const step of currentSession.steps) {
-    if (step.status === 'running') killStepProcess(step, 'SIGTERM');
+  for (const session of sessions.values()) {
+    for (const step of session.steps) {
+      if (step.status === 'running') killStepProcess(step, 'SIGTERM');
+    }
   }
 }

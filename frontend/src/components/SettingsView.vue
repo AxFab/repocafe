@@ -13,7 +13,9 @@ const draft = reactive({
   ignoredFolders: [],
   openWith: { editor: '', terminal: '', files: '' },
   portals: [], // [{ id, name, host, webUrl, icon }]
+  activityAuthors: [],
 });
+const newAuthor = ref('');
 const newRoot = ref('');
 const newIgnored = ref('');
 const saving = ref(false);
@@ -33,6 +35,7 @@ function resetDraft() {
   draft.ignoredFolders = [...s.ignoredFolders];
   draft.openWith = { ...s.openWith };
   draft.portals = s.portals.map((p) => ({ ...p }));
+  draft.activityAuthors = [...(s.activityAuthors ?? [])];
   formError.value = null;
 }
 
@@ -49,8 +52,15 @@ function toPatch() {
       ignoredFolders: draft.ignoredFolders,
       openWith: draft.openWith,
       portals: draft.portals.map(({ id, name, host, webUrl, icon }) => ({ id, name, host, webUrl, icon })),
+      activityAuthors: draft.activityAuthors,
     })
   );
+}
+
+function addAuthor() {
+  const v = newAuthor.value.trim();
+  if (v && !draft.activityAuthors.includes(v)) draft.activityAuthors.push(v);
+  newAuthor.value = '';
 }
 
 const dirty = computed(() => {
@@ -61,6 +71,7 @@ const dirty = computed(() => {
     ignoredFolders: s.ignoredFolders,
     openWith: s.openWith,
     portals: s.portals.map(({ id, name, host, webUrl, icon }) => ({ id, name, host, webUrl, icon })),
+    activityAuthors: s.activityAuthors ?? [],
   };
   return JSON.stringify(saved) !== JSON.stringify(toPatch());
 });
@@ -342,6 +353,29 @@ function previewUrl(portal) {
       </div>
     </section>
 
+    <section class="block">
+      <h2>Activity</h2>
+      <p class="block-desc">
+        The activity journal counts commits whose author is the repo's own <code>user.email</code>
+        <template v-if="settings?.globalEmail">(globally: <code>{{ settings.globalEmail }}</code>)</template>.
+        Add the other identities you commit under — an old address, a client account, a GitHub
+        noreply email.
+      </p>
+      <div class="chips">
+        <span v-for="(a, i) in draft.activityAuthors" :key="a" class="chip mono">
+          {{ a }}
+          <button title="Remove" @click="draft.activityAuthors.splice(i, 1)"><Icon name="close" /></button>
+        </span>
+        <input
+          v-model="newAuthor"
+          class="chip-input mono wide"
+          placeholder="add an email…"
+          @keydown.enter="addAuthor"
+          @blur="addAuthor"
+        />
+      </div>
+    </section>
+
     <div class="save-bar" :class="{ visible: dirty || formError }">
       <span v-if="formError" class="save-error">{{ formError }}</span>
       <span v-else class="save-hint">Unsaved changes</span>
@@ -587,6 +621,10 @@ code {
 .chip-count {
   color: var(--muted);
   font-family: var(--font-sans);
+}
+
+.chip-input.wide {
+  width: 220px;
 }
 
 .chip-input {

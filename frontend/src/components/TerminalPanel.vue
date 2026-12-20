@@ -2,7 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import { useSession } from '../composables/useSession.js';
 
-const { session, panelOpen, panelWidth, stopSession, restartStep, closeSession } = useSession();
+const { session, sessions, showSession, panelOpen, panelWidth, stopSession, restartStep, closeSession } =
+  useSession();
 
 // Persisted across reloads on this machine — this is the user's own app running on their own
 // disk, not an in-conversation preview, so localStorage is the right tool (see docs/actions.md:
@@ -85,6 +86,22 @@ watch(totalLines, async () => {
   <div v-if="panelOpen && session" class="terminal-panel" :style="{ width: panelWidth + 'px' }">
     <div class="drag-handle" @mousedown="startDrag"></div>
 
+    <!-- One tab per repo with a session — several can run at once, one per repo. -->
+    <div v-if="sessions.length > 1" class="session-tabs">
+      <button
+        v-for="s in sessions"
+        :key="s.id"
+        type="button"
+        class="session-tab"
+        :class="{ active: s.id === session.id }"
+        :title="`${s.repoName} — ${s.action} (${statusLabel(s.status)})`"
+        @click="showSession(s.id)"
+      >
+        <span class="step-tab-dot" :class="s.status === 'finished' ? 'ok' : s.status"></span>
+        {{ s.repoName }} <span class="session-tab-action">{{ s.action }}</span>
+      </button>
+    </div>
+
     <div class="panel-header">
       <div class="panel-title">
         <span class="panel-repo">{{ session.repoName }}</span>
@@ -96,8 +113,8 @@ watch(totalLines, async () => {
           <button type="button" :class="{ active: viewMode === 'split' }" @click="viewMode = 'split'">Split</button>
           <button type="button" :class="{ active: viewMode === 'tabs' }" @click="viewMode = 'tabs'">Tabs</button>
         </div>
-        <button v-if="session.status === 'running'" type="button" class="ctrl-btn" @click="stopSession">Stop</button>
-        <button v-else type="button" class="ctrl-btn" @click="closeSession">Close</button>
+        <button v-if="session.status === 'running'" type="button" class="ctrl-btn" @click="stopSession(session.id)">Stop</button>
+        <button v-else type="button" class="ctrl-btn" @click="closeSession(session.id)">Close</button>
         <button type="button" class="hide-btn" title="Hide panel" @click="hide">×</button>
       </div>
     </div>
@@ -165,6 +182,42 @@ watch(totalLines, async () => {
   height: 100%;
   cursor: ew-resize;
   z-index: 1;
+}
+
+.session-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  padding: 8px 10px 0;
+  border-bottom: 1px solid rgba(244, 240, 232, 0.14);
+}
+
+.session-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 12px var(--font-sans);
+  color: rgba(244, 240, 232, 0.6);
+  background: transparent;
+  border: none;
+  border-radius: 6px 6px 0 0;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+
+.session-tab.active {
+  color: var(--ivory);
+  background: rgba(244, 240, 232, 0.1);
+}
+
+.session-tab-action {
+  color: rgba(244, 240, 232, 0.45);
 }
 
 .panel-header {

@@ -58,6 +58,33 @@ async function fetchStacks() {
   }
 }
 
+// Live updates: the main process watches each repo's git directory and pushes a fresh status
+// when it changes (see electron/lib/watcher.js). Merged in place, like an action's result.
+let liveSubscribed = false;
+let lastRefreshAll = Date.now();
+const REFRESH_ON_FOCUS_AFTER_MS = 30_000;
+
+function subscribeLive() {
+  if (liveSubscribed || !window.repocafe.onRepoUpdated) return;
+  liveSubscribed = true;
+  window.repocafe.onRepoUpdated(({ path, status }) => {
+    const idx = repos.value.findIndex((r) => r.path === path);
+    if (idx !== -1) repos.value[idx] = { ...repos.value[idx], ...status };
+  });
+}
+
+/** On window focus: re-read every repo's status (no folder walk) if the last time was a while
+ *  ago — catches files edited by tools that never touch the git index. */
+async function refreshOnFocus() {
+  if (Date.now() - lastRefreshAll < REFRESH_ON_FOCUS_AFTER_MS || scanning.value) return;
+  lastRefreshAll = Date.now();
+  try {
+    await window.repocafe.refreshAllRepos();
+  } catch {
+    // Non-fatal — the watchers and Scan now still work.
+  }
+}
+
 async function updateRepo(repoPath, patch) {
   const result = await window.repocafe.patchRepo(repoPath, patch);
   if (result.error) {
@@ -132,6 +159,8 @@ export function useRepos() {
     atRiskCount,
     fetchRepos,
     scanNow,
+    subscribeLive,
+    refreshOnFocus,
     updateRepo,
     applyActionResult,
     fetchNamespaces,

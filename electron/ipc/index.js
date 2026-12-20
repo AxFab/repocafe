@@ -6,10 +6,14 @@ import { ipcMain } from 'electron';
 import { registerRepoHandlers } from './repos.js';
 import { registerSessionHandlers } from './sessions.js';
 import { registerSettingsHandlers } from './settings.js';
+import { registerDiskHandlers } from './disk.js';
+import { registerActivityHandlers } from './activity.js';
 
 export function registerIpcHandlers() {
   ipcMain.handle('ping', () => 'pong');
   registerRepoHandlers();
   registerSessionHandlers();
   registerSettingsHandlers();
+  registerDiskHandlers();
+  registerActivityHandlers();
 }

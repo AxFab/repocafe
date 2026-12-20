@@ -6,6 +6,7 @@ import RepoEditModal from './RepoEditModal.vue';
 import RiskDetails from './RiskDetails.vue';
 import { useRepos } from '../composables/useRepos.js';
 import { useSettings } from '../composables/useSettings.js';
+import { useSession } from '../composables/useSession.js';
 import { relativeTime, daysSince } from '../lib/relativeTime.js';
 import { describeFailures, failureHints } from '../lib/gitFailure.js';
 
@@ -17,6 +18,12 @@ const props = defineProps({
 const { updateRepo, namespaces, stacks, error } = useRepos();
 const { settings, portalsById, openRepo, openRemote, webRemotes } = useSettings();
 const editOpen = ref(false);
+const { sessionOf, showSession } = useSession();
+// This repo's session, if it's running — a click brings it up in the terminal panel.
+const runningSession = computed(() => {
+  const s = sessionOf(props.repo.path);
+  return s?.status === 'running' ? s : null;
+});
 
 // One web button per distinct page — two remotes pointing at the same repo (origin + a push
 // URL alias, say) would otherwise show the same icon twice.
@@ -165,6 +172,12 @@ async function onSaveEdit(patch) {
         </button>
         <span v-if="repo.priority === 'low'" class="repo-tag" title="Low priority — sorted last">low</span>
         <span v-if="repo.archived" class="repo-tag" title="Archived — only listed here, in Archived and in At risk">archived</span>
+        <button
+          v-if="runningSession"
+          class="session-chip"
+          title="Show its output"
+          @click="showSession(runningSession.id)"
+        >▶ {{ runningSession.action }}</button>
         <span v-if="fetchFailure" class="config-warning" :title="fetchFailure">fetch failed</span>
         <span
           v-if="repo.repoConfig?.error"
@@ -323,6 +336,16 @@ async function onSaveEdit(patch) {
 
 .status-lead.stale {
   color: var(--muted);
+}
+
+.session-chip {
+  font: 600 11px var(--font-sans);
+  color: var(--status-green);
+  background: rgba(79, 122, 63, 0.12);
+  border: none;
+  border-radius: 999px;
+  padding: 1px 8px;
+  cursor: pointer;
 }
 
 .repo-pin {

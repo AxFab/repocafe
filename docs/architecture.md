@@ -15,13 +15,14 @@ the renderer.
 
 1. `electron/main.js` boots the app, creates the `BrowserWindow` (`contextIsolation: true`,
    `nodeIntegration: false`, `sandbox: true`), and calls `registerIpcHandlers()`
-   (`electron/ipc/index.js`), which wires up `electron/ipc/repos.js`, `electron/ipc/sessions.js`
-   and `electron/ipc/settings.js`.
+   (`electron/ipc/index.js`), which wires up `electron/ipc/repos.js`, `electron/ipc/sessions.js`,
+   `electron/ipc/settings.js`, `electron/ipc/disk.js` and `electron/ipc/activity.js`.
    `electron/config.js` loads `~/.repocafe/config.json` once at startup.
 2. `window.repocafe.listRepos()` → `ipcMain.handle('repos:list', ...)` returns the in-memory cache
-   (`electron/lib/cache.js`, TTL from `config.cacheTTL`) if fresh, otherwise calls `scanRepos()`
-   (`electron/lib/git-scanner.js`), caches the result, and returns it. `scanRepos()` (the
-   `repos:scan` handler) forces a fresh scan regardless of TTL.
+   (`electron/lib/cache.js`) if there is one, otherwise calls `scanRepos()`
+   (`electron/lib/git-scanner.js`), caches the result, and returns it. The cache doesn't expire:
+   the live watchers keep it current (see "Live updates" below). `repos:scan` forces a full scan —
+   needed to discover new repos.
 3. `scanRepos()` walks each of `scanRoots` for directories containing a `.git` entry (skipping
    `ignoredFolders` and dotfolders, not descending into a repo once found), then runs
    `scanOneRepo()` per repo in parallel. Each repo's DB row is upserted (`touchRepo`) before its
@@ -102,6 +103,55 @@ which prints just the names of unpushed branch tips. A stash costs one `git stas
 200-repo fixture (50 with unpushed commits) that's 783 processes instead of 733 — the common clean
 case stays at three. `ahead` is counted against the upstream when there is one, null for a branch
 that was never pushed. Remote-tracking refs are as of the last fetch: fetch first for the truth.
+
+## Live updates (`electron/lib/watcher.js`)
+
+Every non-archived repo's git directory is watched with `fs.watch`: the git dir itself (HEAD,
+index, FETCH_HEAD, ORIG_HEAD, MERGE_HEAD, packed-refs), `refs/` recursively (branches,
+remote-tracking refs, tags, stash), and the worktree root non-recursively (only for
+`.repocafe.json`). Linked worktrees and submodules are followed through their `.git` file. Lock
+files are ignored — the rename of `index.lock` over `index` is the event that counts. Events are
+debounced per repo (400 ms); `ipc/repos.js` then recomputes that one repo (one refresh at a time
+per repo, re-run once if more events arrived meanwhile), patches the cache and pushes
+`repos:updated` to the window.
+
+Every read-only git call RepoCafé makes runs with `GIT_OPTIONAL_LOCKS=0`. Without it, `git status`
+rewrites the index to refresh its stat cache, the watcher sees the index change, recomputes, runs
+`git status`… — verified: a plain status fires the watcher, an optional-locks-off one doesn't. The
+integration test "RepoCafé's own status read does not trigger a refresh" pins it.
+
+The watchers can't see a file edited without the index being touched (editors with git
+integration touch it all the time; plain ones don't). So the window, when it regains focus and
+the last refresh is older than 30 s, asks for `repos:refreshAll` — every listed repo's status,
+without walking the folders. Archiving a repo stops watching it.
+
+## Disk space (`electron/lib/disk.js`, `electron/ipc/disk.js`)
+
+Build folders are looked for per tracked path, from the folder names of that path's stack
+(`BUILD_DIRS`: node → node_modules, dist, build, .next, .nuxt, .svelte-kit, .turbo,
+.parcel-cache, coverage; rust → target; C# → bin, obj, for every *.csproj folder a few levels
+down; Java → target, build, .gradle; python → .venv, venv, .tox, .pytest_cache, .mypy_cache,
+build, dist; C → build; go → none). Sizes come from `du -sk` (blocks actually used; a JS walk on
+Windows), three at a time, and are stored in the repo's document (`diskUsage`) so the Disk view
+opens instantly; a folder nested in another candidate isn't counted twice.
+
+Freeing deletes for good — the Trash would keep the space. A folder is freeable only if it's a
+candidate for its stack, is a real directory (not a symlink) inside the repo, holds no tracked
+file (`git ls-files`), and is ignored by git (`git check-ignore`); otherwise it's shown struck
+through with the reason. `freeDirs()` re-checks all of that right before `fs.rm`, and
+`disk:free` refuses while the repo has a session running.
+
+## Activity journal (`electron/lib/activity.js`, `electron/ipc/activity.js`)
+
+Per repo (archived ones too), one `git log --all --source --no-merges --author=… --author=…`.
+"You" is the repo's effective `user.email` plus `activityAuthors` from Settings, matched
+literally. Commits are filed by *author* date — when the work was done, which a rebase keeps —
+while git's `--since` filters on the committer date and stops walking at the first old commit; so
+git is asked for a 30-day wider window and the author date is filtered in JS (pinned by a test
+with a rebased commit). `--source` gives the branch a commit was found on, so unmerged work counts.
+The view groups by day then repo, sums days and commits per namespace and per repo, and copies the
+whole period as text or Markdown through `clipboard:writeText` (the renderer's clipboard API would
+need a permission, and every permission is denied).
 
 ## Network git never prompts (`electron/lib/git-network.js`)
 
@@ -226,7 +276,7 @@ time, which is why tests have to set it before importing anything that pulls in 
 | `scanRoots` | Directories scanned for git repos (default `["~/code"]`). A legacy single `scanRoot` is read as a one-item list and dropped from the file at the next save |
 | `openWith` | `{ editor, terminal, files }` command lines for the "open in…" buttons (see below) |
 | `portals` | Remote host → web URL templates, with an optional favicon (see below) |
-| `cacheTTL` | Seconds the scanned repo list is cached in memory |
+| `activityAuthors` | Extra author identities the activity journal counts as you (Settings) |
 | `stackDefaults.test` / `.build` | Stack -> default command, used when a repo has no override (see `docs/actions.md`'s resolution chain) |
 | `ignoredFolders` | Directory names never descended into while scanning (default includes `node_modules`, `.git`, `dist`) |
 | `terminal.ringBufferLines` | Per-step output line cap for sessions (default 10000) |

@@ -284,3 +284,20 @@ export function setTrustedConfigHash(repoPath, hash) {
   if (!existing) return;
   repos.updateOne(existing._id, { $set: { trustedConfigHash: hash ?? null } });
 }
+
+/** Stores a repo's last disk measurement (see lib/disk.js) so the Disk view opens instantly. */
+export function setDiskUsage(repoPath, usage) {
+  const repos = reposCollection();
+  const existing = repos.findOne({ path: repoPath });
+  if (!existing) return;
+  repos.updateOne(existing._id, { $set: { diskUsage: usage } });
+}
+
+/** Every stored disk measurement: Map path -> usage. */
+export function getAllDiskUsage() {
+  const out = new Map();
+  for (const doc of reposCollection().find().toArray()) {
+    if (doc.diskUsage && Array.isArray(doc.diskUsage.dirs)) out.set(doc.path, doc.diskUsage);
+  }
+  return out;
+}

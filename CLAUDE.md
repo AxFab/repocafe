@@ -67,7 +67,12 @@ electron/
   lib/repo-config.js          Reads/validates/writes a repo's .repocafe.json, hashes its actions
   lib/limit.js                Counting semaphore — caps concurrent git processes during a scan
   lib/git-network.js          Non-interactive fetch/push/pull: no prompts, timeout, failure reasons
-  lib/session-manager.js      Spawns/streams/kills session processes (test/build/deploy/start)
+  lib/session-manager.js      Spawns/streams/kills session processes — one running session per repo
+  lib/watcher.js              fs.watch on each repo's git dir → live row updates (no TTL cache)
+  lib/disk.js                 Build-folder sizes by stack, and safe deletion (ignored + untracked only)
+  lib/activity.js             Commits by you across repos for a date range (author-date based)
+  ipc/disk.js                 disk:list/measure/free
+  ipc/activity.js             activity:get, clipboard:writeText
   lib/cache.js                 In-memory TTL cache for the scan result
   lib/patch-validation.js      Shared PATCH-body validation used by ipc/repos.js
   lib/settings-validation.js   Validation for settings:save (roots, commands, portal templates)
@@ -81,7 +86,11 @@ test/
   integration/                Scanner tests against real git repos — see test/README.md
 
 frontend/src/
-  App.vue                     Sidebar nav, repo list + filter, Settings view host, ⌘K, toasts
+  App.vue                     Sidebar nav, repo list + filter, Settings/Activity/Disk hosts, ⌘K, toasts
+  components/DiskView.vue      Build-folder sizes per repo, select cold/archived, free with confirm
+  components/ActivityView.vue  Commits per day/repo/namespace for a range, copy as text/Markdown
+  composables/useDisk.js       Stored disk measurements + measure/free
+  lib/bytes.js                 formatBytes()
   components/SettingsView.vue  Folders to scan, open-with commands, git portals
   components/CommandPalette.vue ⌘K repo switcher (↵ editor, ⌘↵ terminal, ⇧↵ files, ⌥↵ web)
   components/RepoCard.vue      One repo row — status, path chips, tag, actions
@@ -135,11 +144,17 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
   compacts at startup, and why a per-scan write per repo is fine but a per-second one wouldn't be.
 - **Recompute, don't wait for rescan**: any mutation (patch, a finished session, push/fetch) calls
   `recomputeRepoStatus()` and patches the single affected repo into the cache
-  (`patchCachedRepo`), so the UI updates immediately rather than waiting for the next full scan or
-  `cacheTTL` expiry.
+  (`patchCachedRepo`), so the UI updates immediately. The cache never expires: the git-dir
+  watchers (lib/watcher.js) push `repos:updated`, and the window refreshes all repos on focus.
+- **Read-only git runs with `GIT_OPTIONAL_LOCKS=0`** (scanner, disk, activity). Without it `git
+  status` rewrites the index, the watcher fires, and the scanner loops on itself.
 - **Sessions are main-process-owned**: closing/reloading the window doesn't stop anything running —
-  only quitting the app does (see `electron/main.js`'s `before-quit` handler). Only one session can
-  run at a time, globally, across every repo — not per-repo. See `docs/actions.md` for why.
+  only quitting the app does (see `electron/main.js`'s `before-quit` handler). One running session
+  per repo, any number across repos; stop/close take a session id (never pass a click event in its
+  place — `@click="stopSession"` did exactly that once). See `docs/actions.md`.
+- **Freeing disk deletes permanently** — only folders that are candidates for the stack, ignored by
+  git, free of tracked files and not symlinks, re-checked in `freeDirs()`; refused while a session
+  runs in the repo. Don't widen those rules without updating SECURITY.md.
 - **A repo's `.repocafe.json` is repository content**: its commands only run once approved
   (hash-pinned, `trustedConfigHash`), and it's never overwritten when it doesn't parse. Any new
   way of reading commands from a repo must go through the same gate — see SECURITY.md.
@@ -192,7 +207,9 @@ Tests cover `patch-validation`, `settings-validation`, `cache`, `actions`, `db`,
 `portals`, `openers`, `favicon`, `limit`, `repo-config` and the scanner (multi-root, porcelain v2
 parsing, git-process budget and concurrency cap, `.repocafe.json` precedence, at-risk detection,
 fast-forward pull) (`npm run test:coverage`
-for the current numbers); `session-manager` and the IPC handlers are the notable gaps, listed in
+for the current numbers), plus `session-manager` (several sessions, one per repo), the git-dir
+watcher (incl. no self-triggering), disk (candidates by stack, freeing rules) and the activity
+journal; the IPC handlers are the notable gap, listed in
 `test/README.md`. CI (`.github/workflows/ci.yml`) runs tests + a frontend build on every push;
 `.github/workflows/release.yml` builds and attaches the three platform installers on a `v*` tag.
 

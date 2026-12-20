@@ -136,11 +136,25 @@ function validatePortals(value) {
   return { value: out };
 }
 
+function validateActivityAuthors(value) {
+  if (!Array.isArray(value)) return { error: 'Activity identities must be a list.' };
+  if (value.length > 20) return { error: 'At most 20 activity identities.' };
+  const out = [];
+  for (const raw of value) {
+    if (typeof raw !== 'string' || !raw.trim() || raw.trim().length > 120) {
+      return { error: 'An activity identity is empty or too long.' };
+    }
+    if (!out.includes(raw.trim())) out.push(raw.trim());
+  }
+  return { value: out };
+}
+
 const VALIDATORS = {
   scanRoots: validateScanRoots,
   ignoredFolders: validateIgnoredFolders,
   openWith: validateOpenWith,
   portals: validatePortals,
+  activityAuthors: validateActivityAuthors,
 };
 
 export function validateSettingsPatch(body) {

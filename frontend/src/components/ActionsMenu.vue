@@ -25,7 +25,7 @@ const root = ref(null);
 // session actions stream to the terminal panel instead, see docs/actions.md.
 const results = reactive({});
 // Keyed by action key -> boolean, true only for the brief POST round-trip that starts a session
-// (not for the session's whole lifetime — the global one-session rule is what actually prevents
+// (not for the session's whole lifetime — the one-session-per-repo rule is what actually prevents
 // a second run, not a disabled button; see session-manager.js's concurrency gate).
 const starting = reactive({});
 

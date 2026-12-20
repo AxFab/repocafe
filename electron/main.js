@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { registerIpcHandlers } from './ipc/index.js';
 import { killAllSessionProcesses } from './lib/session-manager.js';
 import { compactDb, closeDb } from './lib/db.js';
+import { stopWatching } from './ipc/repos.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -124,5 +125,6 @@ app.on('window-all-closed', () => {
 // quit would otherwise leave orphaned dev servers holding ports open.
 app.on('before-quit', () => {
   killAllSessionProcesses();
+  stopWatching();
   closeDb();
 });

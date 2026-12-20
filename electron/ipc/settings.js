@@ -26,6 +26,17 @@ function isDirectory(p) {
   }
 }
 
+let globalEmail = null; // git config --global user.email, read once — shown in Settings
+
+async function readGlobalEmail() {
+  try {
+    const { stdout } = await execFileAsync('git', ['config', '--global', 'user.email']);
+    globalEmail = stdout.trim() || null;
+  } catch {
+    globalEmail = null;
+  }
+}
+
 function settingsPayload() {
   const config = getConfig();
   return {
@@ -33,13 +44,18 @@ function settingsPayload() {
     ignoredFolders: config.ignoredFolders,
     openWith: config.openWith,
     portals: config.portals,
+    activityAuthors: config.activityAuthors ?? [],
+    globalEmail,
     defaults: { openWith: defaultOpenWith(), portals: DEFAULT_PORTALS },
     platform: process.platform,
   };
 }
 
 export function registerSettingsHandlers() {
-  ipcMain.handle('settings:get', () => settingsPayload());
+  ipcMain.handle('settings:get', async () => {
+    await readGlobalEmail();
+    return settingsPayload();
+  });
 
   // Returns { settings, rescan } — rescan tells the renderer the repo list has to be rebuilt
   // (folders or ignored names changed); a portals-only change is applied to the cache in place.

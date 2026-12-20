@@ -36,10 +36,15 @@ export const gitLimiter = createLimiter(GIT_CONCURRENCY);
 
 const MAX_BUFFER = 64 * 1024 * 1024; // a huge untracked tree can produce a lot of status output
 
+// GIT_OPTIONAL_LOCKS=0: `git status` normally rewrites .git/index to refresh its stat cache. The
+// live watcher (watcher.js) reacts to index changes, so a read that writes it would loop forever —
+// and a read-only tool has no business taking the index lock anyway.
+const READ_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+
 /** Raw stdout of a read-only git command through the limiter, or null on a non-zero exit. */
 async function git(args, cwd) {
   try {
-    const { stdout } = await gitLimiter(() => execFileAsync('git', args, { cwd, maxBuffer: MAX_BUFFER }));
+    const { stdout } = await gitLimiter(() => execFileAsync('git', args, { cwd, maxBuffer: MAX_BUFFER, env: READ_ENV }));
     return stdout;
   } catch {
     return null; // e.g. no tags, no commits yet — callers treat it as "unavailable"

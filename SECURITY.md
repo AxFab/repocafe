@@ -29,6 +29,11 @@ maintenance branches, and a fix ships in the next release rather than as a backp
   `git remote get-url`, not taken from the UI.
 - **Store** per-repo metadata in `~/.repocafe/db.pdb` and its settings in
   `~/.repocafe/config.json`.
+- **Delete build folders**, only when you click Free in the Disk view and confirm: folders whose
+  name matches the repo's stack (node_modules, target, bin/obj, dist…), that git ignores, that hold
+  no tracked file and aren't symlinks — all re-checked right before deleting, and refused while a
+  session runs in that repo. They're deleted permanently, not moved to the Trash.
+- **Watch** each repo's `.git` directory for changes (read-only), to refresh its row.
 
 ## What it can't do
 
