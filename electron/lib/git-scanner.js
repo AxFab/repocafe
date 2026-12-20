@@ -26,6 +26,7 @@ import { getAllRepoMeta, getRepoRow, touchRepo } from './db.js';
 import { resolveRepoActions } from './actions.js';
 import { readRepoConfig, repoConfigSummary } from './repo-config.js';
 import { createLimiter } from './limit.js';
+import { runNetworkGit } from './git-network.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -555,22 +556,18 @@ async function checkedRemoteNames(repoPath, uncheckedRemotes) {
 
 /**
  * Runs a network git command (fetch/push) for every checked remote, in parallel with failures
- * isolated per remote, then recomputes the repo's status. These are user-triggered and can take
- * minutes, so they don't go through the scan limiter (which would otherwise stall every scan
- * behind a slow push).
+ * isolated per remote, then recomputes the repo's status. Non-interactive (see git-network.js):
+ * a remote that wants a password fails at once with reason 'auth' instead of waiting. These are
+ * user-triggered and can take minutes, so they don't go through the scan limiter.
  */
 async function perRemote(repoPath, uncheckedRemotes, argsFor) {
   const names = await checkedRemoteNames(repoPath, uncheckedRemotes);
   return Promise.all(
     names.map(async (name) => {
       const args = await argsFor(name);
-      if (typeof args === 'string') return { name, ok: false, stdout: '', stderr: args };
-      try {
-        const { stdout, stderr } = await execFileAsync('git', args, { cwd: repoPath, timeout: 5 * 60 * 1000 });
-        return { name, ok: true, stdout, stderr };
-      } catch (err) {
-        return { name, ok: false, stdout: err.stdout ?? '', stderr: err.stderr ?? err.message };
-      }
+      if (typeof args === 'string') return { name, ok: false, stdout: '', stderr: args, reason: 'other', hint: null };
+      const { ok, stdout, stderr, reason, hint } = await runNetworkGit(args, repoPath);
+      return { name, ok, stdout, stderr, reason, hint };
     })
   );
 }
@@ -605,15 +602,10 @@ export function fastForwardBlocker({ branch, upstream, upstreamAhead, upstreamBe
   return null;
 }
 
-const NETWORK_TIMEOUT = 5 * 60 * 1000;
-
+/** A git command that changes the repo — run like the network ones: no prompt, bounded time. */
 async function runGitWrite(args, repoPath) {
-  try {
-    const { stdout, stderr } = await execFileAsync('git', args, { cwd: repoPath, timeout: NETWORK_TIMEOUT });
-    return { ok: true, stdout, stderr };
-  } catch (err) {
-    return { ok: false, stdout: err.stdout ?? '', stderr: err.stderr ?? err.message };
-  }
+  const { ok, stdout, stderr, reason, hint } = await runNetworkGit(args, repoPath);
+  return { ok, stdout, stderr, reason, hint };
 }
 
 /**
@@ -623,8 +615,11 @@ async function runGitWrite(args, repoPath) {
 export async function pullAndRefresh(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults) {
   const before = parseStatusV2(await git(['status', '--porcelain=v2', '--branch', '-z'], repoPath));
   let pullResult;
-  if (!before.head) pullResult = { ok: false, stdout: '', stderr: 'no branch checked out (detached HEAD) — nothing to pull' };
-  else if (!before.upstream) pullResult = { ok: false, stdout: '', stderr: `branch ${before.head} has no upstream — set one with git branch -u` };
+  if (!before.head) {
+    pullResult = { ok: false, stdout: '', stderr: 'no branch checked out (detached HEAD) — nothing to pull', reason: 'other', hint: null };
+  } else if (!before.upstream) {
+    pullResult = { ok: false, stdout: '', stderr: `branch ${before.head} has no upstream — set one with git branch -u`, reason: 'other', hint: null };
+  }
   else pullResult = await runGitWrite(['pull', '--ff-only'], repoPath);
   const status = await recomputeRepoStatus(repoPath, trackedPaths, uncheckedRemotes, pathStacks, stackDefaults);
   return { pullResult, ...status };
@@ -661,7 +656,7 @@ async function scanOneRepo(repoPath, root, settings, stackDefaults) {
 
 /**
  * Scans every root in `scanRoots` for git repos and returns the full per-repo payload
- * (git status merged with DB metadata: priority, notes, namespace, uncheckedRemotes, and the
+ * (git status merged with DB metadata: priority, archived, notes, namespace, uncheckedRemotes, and the
  * effective trackedPaths/pathStacks/actions). Each repo carries the `root` it was found under, and
  * its `relativePath` is relative to that root. Roots may overlap (one nested in another): a repo
  * is reported once, under the first root listed that contains it. A missing or unreadable root
@@ -708,7 +703,8 @@ export async function scanRepos({ scanRoots, scanRoot, ignoredFolders, stackDefa
     .map((repo) => ({
       ...repo,
       root: rootOf.get(repo.path),
-      priority: meta.get(repo.path)?.priority ?? 'medium',
+      priority: meta.get(repo.path)?.priority ?? 'normal',
+      archived: meta.get(repo.path)?.archived ?? false,
       notes: meta.get(repo.path)?.notes ?? null,
       namespace: meta.get(repo.path)?.namespace ?? 'default',
       uncheckedRemotes: meta.get(repo.path)?.uncheckedRemotes ?? [],

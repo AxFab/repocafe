@@ -57,7 +57,9 @@ export function useBulk() {
           if (result.error) throw new Error(result.error);
           applyActionResult(repo.path, result);
           if (result.skipped) report.skipped.push({ repo, reason: result.skipped });
-          else if (result.exitCode !== 0) report.failed.push({ repo, error: (result.stderr || result.stdout || '').trim() });
+          else if (result.exitCode !== 0) {
+            report.failed.push({ repo, error: (result.stderr || result.stdout || '').trim(), failures: result.failures ?? [] });
+          }
           else report.ok.push(repo);
         } catch (err) {
           report.failed.push({ repo, error: err.message });

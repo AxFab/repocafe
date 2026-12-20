@@ -145,7 +145,7 @@ export function registerRepoHandlers() {
     const config = getConfig();
     const validated = validateRepoPatch(body);
     if (validated.error) return { error: validated.error };
-    const { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo } =
+    const { priority, archived, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo } =
       validated.patch;
 
     const existing = getRepoRow(repoPath);
@@ -166,6 +166,7 @@ export function registerRepoHandlers() {
 
     const updated = updateRepoMeta(repoPath, {
       priority,
+      archived,
       notes,
       namespace,
       uncheckedRemotes,
@@ -180,6 +181,7 @@ export function registerRepoHandlers() {
 
     const cachePatch = {
       priority: updated.priority,
+      archived: updated.archived,
       notes: updated.notes,
       namespace: updated.namespace,
       uncheckedRemotes: updated.uncheckedRemotes,
@@ -217,7 +219,14 @@ export function registerRepoHandlers() {
     if (TRANSIENT[actionKey]) {
       const { run, label } = TRANSIENT[actionKey];
       const { results, status } = await run(repoPath, repoRow, config.stackDefaults);
+      // Why each remote failed (auth, host-key, network, timeout…) with a hint for the user.
+      const failures = results
+        .filter((r) => !r.ok && !r.skipped)
+        .map((r) => ({ remote: r.name ?? null, reason: r.reason ?? 'other', hint: r.hint ?? null }));
       const refreshed = { ...status, remotes: withLinks(status.remotes) };
+      // The outcome of the last fetch stays on the row (memory only) until the next one, so a repo
+      // whose remote refused the connection is visible in the list, not just in a toast.
+      if (actionKey === 'fetch') refreshed.lastFetch = { at: new Date().toISOString(), ok: failures.length === 0, failures };
       patchCachedRepo(repoPath, refreshed);
       const named = results.length > 1 || results[0]?.name;
       return {
@@ -225,6 +234,7 @@ export function registerRepoHandlers() {
         command: label(results),
         exitCode: results.some((r) => !r.ok) ? 1 : 0,
         skipped: results[0]?.skipped ?? null,
+        failures,
         stdout: results.map((r) => (named ? `[${r.name}]\n${r.stdout}` : r.stdout)).join('\n'),
         stderr: results.map((r) => (named && r.stderr ? `[${r.name}]\n${r.stderr}` : r.stderr)).filter(Boolean).join('\n'),
         status: refreshed,

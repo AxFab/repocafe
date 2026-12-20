@@ -10,7 +10,11 @@ const props = defineProps({
 });
 const emit = defineEmits(['update:modelValue', 'save']);
 
-const PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
+const PRIORITIES = [
+  { value: 'pinned', label: 'Pinned — always at the top' },
+  { value: 'normal', label: 'Normal' },
+  { value: 'low', label: 'Low — sorted last' },
+];
 const BUILTIN_ACTIONS = ['test', 'build', 'deploy', 'start'];
 // Same rule as the main process (isValidActionName in electron/lib/patch-validation.js).
 const ACTION_NAME = /^[a-z][a-z0-9-]{0,23}$/;
@@ -58,7 +62,8 @@ const activeSection = ref('about');
 
 const draft = reactive({
   namespace: 'default',
-  priority: 'medium',
+  priority: 'normal',
+  archived: false,
   notes: '',
   trackedPaths: ['/'],
   pathStacks: {}, // path -> manual stack override (''  = keep auto-detecting)
@@ -75,7 +80,8 @@ watch(
     if (!open) return;
     activeSection.value = 'about';
     draft.namespace = props.repo.namespace || 'default';
-    draft.priority = props.repo.priority || 'medium';
+    draft.priority = props.repo.priority || 'normal';
+    draft.archived = !!props.repo.archived;
     draft.notes = props.repo.notes || '';
     draft.trackedPaths = [...(props.repo.trackedPaths?.length ? props.repo.trackedPaths : ['/'])];
     draft.pathStacks = Object.fromEntries(
@@ -205,6 +211,7 @@ function save() {
   emit('save', {
     namespace: draft.namespace.trim() || 'default',
     priority: draft.priority,
+    archived: draft.archived,
     notes: draft.notes,
     // Every field below must end up as a PLAIN object/array/string with no Vue reactive Proxy
     // anywhere inside it. `draft` is a Vue reactive() object, so anything read off it — arrays,
@@ -298,10 +305,19 @@ function save() {
             <div class="field">
               <label for="edit-priority">Priority</label>
               <select id="edit-priority" v-model="draft.priority">
-                <option v-for="p in PRIORITIES" :key="p" :value="p">
-                  {{ p.charAt(0).toUpperCase() + p.slice(1) }}
-                </option>
+                <option v-for="p in PRIORITIES" :key="p.value" :value="p.value">{{ p.label }}</option>
               </select>
+            </div>
+
+            <div class="field">
+              <label class="archive-toggle">
+                <input v-model="draft.archived" type="checkbox" />
+                <span>
+                  Archived
+                  <small>Hidden from every list and from Fetch all / Pull. Still shown in At risk if
+                  it holds work that exists only on this machine.</small>
+                </span>
+              </label>
             </div>
 
             <div class="field">
@@ -654,6 +670,30 @@ label.remote-row {
   font: 500 11px var(--font-sans);
   color: var(--accent);
   flex: none;
+}
+
+.archive-toggle {
+  display: flex !important;
+  gap: 9px;
+  align-items: flex-start;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  font: 500 13px var(--font-sans) !important;
+  color: var(--body-text) !important;
+  cursor: pointer;
+}
+
+.archive-toggle input {
+  width: auto !important;
+  margin-top: 3px;
+}
+
+.archive-toggle small {
+  display: block;
+  margin-top: 2px;
+  font: 400 11.5px var(--font-sans);
+  color: var(--muted);
+  line-height: 1.4;
 }
 
 .store-in-repo {

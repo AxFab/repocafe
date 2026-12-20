@@ -1,4 +1,5 @@
 import { ref, computed } from 'vue';
+import { VIEWS } from '../lib/repoFilters.js';
 
 // Renderer-side state, talking to the main process over IPC (window.repocafe, exposed by
 // electron/preload.cjs) — see docs/architecture.md. A repo path travels as a plain IPC argument,
@@ -106,20 +107,13 @@ function applyActionResult(repoPath, result) {
   repos.value[idx] = { ...repos.value[idx], ...patch };
 }
 
-const needsAttentionCount = computed(
-  () => repos.value.filter((r) => r.hasUncommitted || r.aheadCount > 0).length
+// One count per built-in view, from the same predicate the view filters with (lib/repoFilters.js).
+const viewCounts = computed(() =>
+  Object.fromEntries(Object.entries(VIEWS).map(([key, test]) => [key, repos.value.filter(test).length]))
 );
-
-const atRiskCount = computed(() => repos.value.filter((r) => r.atRisk?.any).length);
-
-const goneColdCount = computed(
-  () =>
-    repos.value.filter((r) => {
-      if (!r.lastCommitDate) return false;
-      const days = (Date.now() - new Date(r.lastCommitDate).getTime()) / 86_400_000;
-      return days > 60;
-    }).length
-);
+const needsAttentionCount = computed(() => viewCounts.value.attention);
+const atRiskCount = computed(() => viewCounts.value.risk);
+const goneColdCount = computed(() => viewCounts.value.cold);
 
 /** Shared composable — repo list state lives at module scope, so every
  *  caller sees the same reactive data. */
@@ -132,6 +126,7 @@ export function useRepos() {
     lastScannedAt,
     namespaces,
     stacks,
+    viewCounts,
     needsAttentionCount,
     goneColdCount,
     atRiskCount,

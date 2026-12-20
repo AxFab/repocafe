@@ -37,8 +37,8 @@ describe('validateRepoPatch — shape', () => {
   });
 
   test('only the keys actually present come back', () => {
-    const patch = accepted({ priority: 'high' });
-    assert.equal(patch.priority, 'high');
+    const patch = accepted({ priority: 'pinned' });
+    assert.equal(patch.priority, 'pinned');
     assert.equal(patch.notes, undefined);
     assert.equal(patch.trackedPaths, undefined);
   });
@@ -54,7 +54,19 @@ describe('validateRepoPatch — priority', () => {
   test('an unknown priority is rejected, and the message lists the valid ones', () => {
     const error = rejected({ priority: 'urgent' });
     assert.match(error, /priority must be one of/);
-    assert.match(error, /critical/);
+    assert.match(error, /pinned, normal, low/);
+  });
+
+  test('the old priorities are no longer accepted from the UI', () => {
+    for (const old of ['critical', 'high', 'medium', 'archived']) {
+      assert.match(rejected({ priority: old }), /priority must be one of/, old);
+    }
+  });
+
+  test('archived is a boolean flag', () => {
+    assert.equal(accepted({ archived: true }).archived, true);
+    assert.equal(accepted({ archived: false }).archived, false);
+    assert.match(rejected({ archived: 'yes' }), /archived must be true or false/);
   });
 });
 

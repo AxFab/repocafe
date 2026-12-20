@@ -7,6 +7,7 @@ import RiskDetails from './RiskDetails.vue';
 import { useRepos } from '../composables/useRepos.js';
 import { useSettings } from '../composables/useSettings.js';
 import { relativeTime, daysSince } from '../lib/relativeTime.js';
+import { describeFailures, failureHints } from '../lib/gitFailure.js';
 
 const props = defineProps({
   repo: { type: Object, required: true },
@@ -36,6 +37,32 @@ const webLinks = computed(() => {
 });
 
 const isStale = computed(() => daysSince(props.repo.lastCommitDate) > 60);
+
+// Work that exists only on this machine, summed up on every list (the At risk view shows the
+// details open). Uncommitted files aren't repeated here — the status line and the dots say it
+// already — and neither is the current branch when "N commits ahead" covers it.
+const riskOpen = ref(false);
+const riskItems = computed(() => {
+  const r = props.repo.atRisk;
+  if (!r) return [];
+  const items = [];
+  if (r.noRemote) items.push('no remote');
+  const branches = r.branches.filter((b) => !(b.current && b.ahead > 0));
+  if (!r.noRemote && branches.length) {
+    items.push(`${branches.length} unpushed branch${branches.length === 1 ? '' : 'es'}`);
+  }
+  if (r.stashes.length) items.push(`${r.stashes.length} stash${r.stashes.length === 1 ? '' : 'es'}`);
+  return items;
+});
+const riskVisible = computed(() => props.repo.atRisk?.any && (props.showRisk || riskOpen.value));
+
+// The last fetch's failure stays visible on the row until a fetch succeeds.
+const fetchFailure = computed(() => {
+  const f = props.repo.lastFetch;
+  if (!f || f.ok) return null;
+  const when = new Date(f.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return [`Fetch failed at ${when} — ${describeFailures(f.failures)}`, ...failureHints(f.failures)].join('\n\n');
+});
 
 // One stack per tracked path — the card header shows the distinct set (manual overrides win
 // over auto-detection per path, see electron/lib/git-scanner.js#computePathStatuses).
@@ -70,24 +97,15 @@ const statusLine = computed(() => {
     : 'no commits yet';
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-  const lead = r.hasUncommitted
-    ? `${plural(r.changedFiles, 'uncommitted file')}`
-    : isStale.value
-      ? 'Stale'
-      : 'Clean';
   const sync = [];
   if (r.aheadCount > 0) sync.push(`${plural(r.aheadCount, 'commit')} ahead`);
   // behind is shown as the ↓N chip next to this line
-  return [lead + (sync.length ? `, ${sync.join(', ')}` : ''), commitBit].join(' · ');
-});
-
-// Rubber-stamp status badge (design direction 1b) — a bordered, colored label instead of
-// dimming the whole row for stale repos, which made their controls hard to read/click.
-const statusBadge = computed(() => {
-  const r = props.repo;
-  if (r.hasUncommitted) return { label: 'Dirty', tone: 'dirty' };
-  if (isStale.value) return { label: 'Stale', tone: 'stale' };
-  return { label: 'Clean', tone: 'clean' };
+  return {
+    // The one word that used to be a badge: tinted, but part of the sentence.
+    lead: r.hasUncommitted ? plural(r.changedFiles, 'uncommitted file') : isStale.value ? 'Stale' : 'Clean',
+    tone: r.hasUncommitted ? 'dirty' : isStale.value ? 'stale' : 'clean',
+    rest: (sync.length ? `, ${sync.join(', ')}` : '') + ` · ${commitBit}`,
+  };
 });
 
 function pathTooltip(p) {
@@ -126,6 +144,9 @@ async function onSaveEdit(patch) {
     <span class="repo-main">
       <span class="repo-title">
         <span class="repo-name">{{ repo.name }}</span>
+        <span v-if="repo.priority === 'pinned'" class="repo-pin" title="Pinned — always at the top of the list">
+          <Icon name="pin" />
+        </span>
         <span class="repo-meta">
           <span class="meta-item">
             <Icon name="branch" class="meta-icon" />{{ repo.branch || 'no branch' }}
@@ -139,14 +160,12 @@ async function onSaveEdit(patch) {
             <Icon name="tag" class="meta-icon" />{{ tagText }}
           </span>
         </span>
-        <span class="status-badge" :class="statusBadge.tone">{{ statusBadge.label }}</span>
         <button class="repo-namespace" @click="editOpen = true" title="Edit project">
           {{ repo.namespace || 'default' }}
         </button>
-        <span
-          class="repo-priority"
-          :class="repo.priority"
-        >{{ repo.priority.toUpperCase() }}</span>
+        <span v-if="repo.priority === 'low'" class="repo-tag" title="Low priority — sorted last">low</span>
+        <span v-if="repo.archived" class="repo-tag" title="Archived — only listed here, in Archived and in At risk">archived</span>
+        <span v-if="fetchFailure" class="config-warning" :title="fetchFailure">fetch failed</span>
         <span
           v-if="repo.repoConfig?.error"
           class="config-warning"
@@ -154,10 +173,17 @@ async function onSaveEdit(patch) {
         >.repocafe.json invalid</span>
       </span>
       <span class="repo-status">
-        {{ statusLine }}
+        <span class="status-lead" :class="statusLine.tone">{{ statusLine.lead }}</span>{{ statusLine.rest }}
         <span v-if="repo.behindCount > 0" class="behind-chip" :title="`${repo.behindCount} commit(s) to pull`">↓{{ repo.behindCount }}</span>
+        <button
+          v-if="riskItems.length && !showRisk"
+          class="risk-chip"
+          :class="{ open: riskOpen }"
+          title="Only on this machine — click for details"
+          @click="riskOpen = !riskOpen"
+        >⚑ {{ riskItems.join(' · ') }}</button>
       </span>
-      <RiskDetails v-if="showRisk && repo.atRisk?.any" :risk="repo.atRisk" />
+      <RiskDetails v-if="riskVisible" :risk="repo.atRisk" />
 
       <span v-if="repo.pathStatuses?.length" class="path-statuses">
         <span
@@ -290,40 +316,28 @@ async function onSaveEdit(patch) {
   background: rgba(179, 146, 104, 0.24);
 }
 
-.repo-priority {
+.status-lead.dirty {
+  color: var(--critical);
+  font-weight: 500;
+}
+
+.status-lead.stale {
+  color: var(--muted);
+}
+
+.repo-pin {
+  display: inline-flex;
+  align-items: center;
+  margin-left: -4px;
+  font-size: 14px;
+  color: var(--accent);
+}
+
+.repo-tag {
   font: 600 10.5px var(--font-sans);
   letter-spacing: 0.6px;
-  color: var(--muted);
-}
-
-.repo-priority.critical {
-  color: var(--critical);
-}
-.repo-priority.high {
-  color: var(--high);
-}
-
-/* Rubber-stamp badge, borrowed from design direction 1b (The Receipt) — bordered box in the
-   status color, uppercase with wide letter-spacing, but square corners and no rotation to sit
-   naturally in the Roastery layout. */
-.status-badge {
-  font: 700 10px var(--font-sans);
-  letter-spacing: 1.5px;
   text-transform: uppercase;
-  line-height: 1.6;
-  border: 1.5px solid currentColor;
-  border-radius: 4px;
-  padding: 1px 8px;
-}
-
-.status-badge.dirty {
-  color: var(--critical);
-}
-.status-badge.clean {
-  color: var(--success);
-}
-.status-badge.stale {
-  color: var(--muted);
+  color: var(--low);
 }
 
 .config-warning {
@@ -331,6 +345,22 @@ async function onSaveEdit(patch) {
   color: var(--critical);
   border-bottom: 1px dotted currentColor;
   cursor: help;
+}
+
+.risk-chip {
+  margin-left: 6px;
+  font: 600 11px var(--font-sans);
+  color: var(--status-orange);
+  background: rgba(194, 121, 58, 0.1);
+  border: none;
+  border-radius: 999px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.risk-chip:hover,
+.risk-chip.open {
+  background: rgba(194, 121, 58, 0.2);
 }
 
 .behind-chip {

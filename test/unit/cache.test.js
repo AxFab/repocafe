@@ -11,7 +11,7 @@ import {
 } from '../../electron/lib/cache.js';
 
 const repos = () => [
-  { path: '/tmp/alpha', name: 'alpha', priority: 'medium' },
+  { path: '/tmp/alpha', name: 'alpha', priority: 'normal' },
   { path: '/tmp/beta', name: 'beta', priority: 'low' },
 ];
 
@@ -44,24 +44,24 @@ describe('cache', () => {
 
   test('patchCachedRepo updates one repo in place and leaves the others alone', () => {
     setCached(repos(), 300);
-    patchCachedRepo('/tmp/beta', { priority: 'critical', notes: 'ship it' });
+    patchCachedRepo('/tmp/beta', { priority: 'pinned', notes: 'ship it' });
 
     const [alpha, beta] = getCached();
-    assert.equal(alpha.priority, 'medium');
-    assert.equal(beta.priority, 'critical');
+    assert.equal(alpha.priority, 'normal');
+    assert.equal(beta.priority, 'pinned');
     assert.equal(beta.notes, 'ship it');
     assert.equal(beta.name, 'beta', 'unpatched fields survive');
   });
 
   test('patchCachedRepo is a no-op for an unknown repo, and with nothing cached', () => {
     setCached(repos(), 300);
-    patchCachedRepo('/tmp/nope', { priority: 'high' });
+    patchCachedRepo('/tmp/nope', { priority: 'pinned' });
     assert.deepEqual(
       getCached().map((r) => r.priority),
-      ['medium', 'low']
+      ['normal', 'low']
     );
 
     invalidateCache();
-    assert.doesNotThrow(() => patchCachedRepo('/tmp/alpha', { priority: 'high' }));
+    assert.doesNotThrow(() => patchCachedRepo('/tmp/alpha', { priority: 'pinned' }));
   });
 });

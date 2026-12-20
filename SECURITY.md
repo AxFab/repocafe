@@ -13,8 +13,11 @@ maintenance branches, and a fix ships in the next release rather than as a backp
 
 - **Read** every git repository under your configured scan folders, and run read-only git commands in
   them (`status`, `branch`, `remote`, `describe`, `rev-list`, `log`).
-- **Write**, over the network, only when you click: `git fetch` and `git push` against the remotes
-  that repo already has configured.
+- **Write**, over the network, only when you click: `git fetch`, `git push` and `git pull
+  --ff-only` against the remotes that repo already has configured. These never prompt: no
+  password, passphrase or host-key question is ever shown or answered by the app, and an
+  unknown SSH host key fails instead of being accepted (`BatchMode=yes`). Your existing
+  credential helper and ssh-agent are used as they are.
 - **Spawn arbitrary shell commands** for the `test`, `build`, `deploy` and `start` actions, in a
   repo's own directory, with your user's privileges.
 - **Launch the editor, terminal and file manager you configured** on a repo's folder (Settings →

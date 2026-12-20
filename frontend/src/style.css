@@ -11,11 +11,8 @@
   --border: #ddd3c2;
   --muted: #8a7a63;
   --body-text: #5a4d3c;
-  --critical: #9b3c1e;
-  --high: #b3591e;
-  --medium: #8a7a63;
-  --low: #b0a48f;
-  --archived: #c4b8a2;
+  --critical: #9b3c1e; /* errors and anything destructive */
+  --low: #b0a48f; /* quiet tags: low priority, archived */
   --success: #3d5c35;
 
   /* Per-path git status dots: red = uncommitted changes, orange = untracked only,

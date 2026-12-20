@@ -4,6 +4,7 @@ import Icon from './Icon.vue';
 import { useActions } from '../composables/useActions.js';
 import { useRepos } from '../composables/useRepos.js';
 import { useSession } from '../composables/useSession.js';
+import { describeFailures, failureHints } from '../lib/gitFailure.js';
 
 const props = defineProps({
   repo: { type: Object, required: true },
@@ -82,7 +83,8 @@ async function runItem(item) {
   results[item.key] = { ...(results[item.key] ?? {}), expanded: false };
   try {
     const result = await runAction(props.repo.path, item.key);
-    results[item.key] = { ...result, expanded: false };
+    // A failure opens its details straight away — the reason is the useful part.
+    results[item.key] = { ...result, expanded: result.exitCode !== 0 && !!result.failures?.length };
     applyActionResult(props.repo.path, result);
   } catch (err) {
     results[item.key] = { exitCode: 1, stdout: '', stderr: err.message, expanded: false };
@@ -131,6 +133,10 @@ function toggleExpanded(item) {
           v-if="!isSessionAction(item.key) && results[item.key]?.expanded && (results[item.key].stdout || results[item.key].stderr)"
           class="result-detail"
         >
+          <div v-if="results[item.key].failures?.length" class="failure">
+            <strong>{{ describeFailures(results[item.key].failures) }}</strong>
+            <p v-for="h in failureHints(results[item.key].failures)" :key="h">{{ h }}</p>
+          </div>
           <pre v-if="results[item.key].stdout">{{ results[item.key].stdout }}</pre>
           <pre v-if="results[item.key].stderr" class="stderr">{{ results[item.key].stderr }}</pre>
         </div>
@@ -228,6 +234,19 @@ function toggleExpanded(item) {
   border: 1px solid currentColor;
   border-radius: 3px;
   padding: 0 4px;
+}
+
+.failure {
+  margin-bottom: 6px;
+  font: 400 11.5px var(--font-sans);
+  color: var(--critical);
+  white-space: normal;
+}
+
+.failure p {
+  margin: 3px 0 0;
+  color: var(--body-text);
+  line-height: 1.4;
 }
 
 .menu-label {

@@ -13,7 +13,7 @@ defineProps({
     validator: (v) =>
       [
         'edit', 'zap', 'branch', 'tag', 'stack',
-        'code', 'terminal', 'folder', 'globe', 'gear', 'search', 'plus', 'close',
+        'code', 'terminal', 'folder', 'globe', 'gear', 'search', 'plus', 'close', 'pin',
       ].includes(v),
   },
 });
@@ -127,6 +127,11 @@ defineProps({
 
     <template v-else-if="name === 'plus'">
       <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'pin'">
+      <path d="M6 2H10L9.4 6.2L12 8.6V9.6H4V8.6L6.6 6.2Z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round" />
+      <path d="M8 9.6V14.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
     </template>
 
     <template v-else-if="name === 'close'">

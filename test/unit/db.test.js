@@ -34,7 +34,8 @@ describe('db — repo rows', () => {
   test('a new repo gets the documented defaults', () => {
     const row = db.getRepoRow(REPO);
     assert.equal(row.name, 'alpha');
-    assert.equal(row.priority, 'medium');
+    assert.equal(row.priority, 'normal');
+    assert.equal(row.archived, false);
     assert.equal(row.namespace, 'default');
     assert.deepEqual(row.trackedPaths, ['/']);
     assert.deepEqual(row.uncheckedRemotes, []);
@@ -53,11 +54,11 @@ describe('db — repo rows', () => {
   });
 
   test('updateRepoMeta writes the fields it is given and leaves the rest alone', () => {
-    db.updateRepoMeta(REPO, { priority: 'high', notes: 'flaky tests' });
+    db.updateRepoMeta(REPO, { priority: 'pinned', notes: 'flaky tests' });
     db.updateRepoMeta(REPO, { trackedPaths: ['/', '/frontend'] });
 
     const row = db.getRepoRow(REPO);
-    assert.equal(row.priority, 'high');
+    assert.equal(row.priority, 'pinned');
     assert.equal(row.notes, 'flaky tests');
     assert.deepEqual(row.trackedPaths, ['/', '/frontend']);
   });
@@ -70,7 +71,7 @@ describe('db — repo rows', () => {
   test('getAllRepoMeta keys by absolute path and parses the JSON columns', () => {
     db.updateRepoMeta(REPO, { pathStacks: { '/frontend': 'node' } });
     const meta = db.getAllRepoMeta().get(REPO);
-    assert.equal(meta.priority, 'high');
+    assert.equal(meta.priority, 'pinned');
     assert.deepEqual(meta.pathStacks, { '/frontend': 'node' });
   });
 
@@ -82,20 +83,28 @@ describe('db — repo rows', () => {
 });
 
 describe('db — priority', () => {
-  const PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
-
   test('every priority the UI offers round-trips', () => {
-    for (const priority of PRIORITIES) {
+    for (const priority of db.PRIORITIES) {
       db.updateRepoMeta(REPO, { priority });
       assert.equal(db.getRepoRow(REPO).priority, priority);
     }
   });
 
   test('a priority change shows up in getAllRepoMeta, which is what the list reads', () => {
-    db.updateRepoMeta(REPO, { priority: 'critical' });
-    assert.equal(db.getAllRepoMeta().get(REPO).priority, 'critical');
-    db.updateRepoMeta(REPO, { priority: 'archived' });
-    assert.equal(db.getAllRepoMeta().get(REPO).priority, 'archived');
+    db.updateRepoMeta(REPO, { priority: 'pinned' });
+    assert.equal(db.getAllRepoMeta().get(REPO).priority, 'pinned');
+    db.updateRepoMeta(REPO, { priority: 'low' });
+    assert.equal(db.getAllRepoMeta().get(REPO).priority, 'low');
+  });
+
+  test('archived is its own flag, independent of priority', () => {
+    db.updateRepoMeta(REPO, { priority: 'pinned', archived: true });
+    assert.equal(db.getRepoRow(REPO).archived, true);
+    assert.equal(db.getRepoRow(REPO).priority, 'pinned');
+    assert.equal(db.getAllRepoMeta().get(REPO).archived, true);
+    db.updateRepoMeta(REPO, { archived: false });
+    assert.equal(db.getRepoRow(REPO).archived, false);
+    assert.equal(db.getRepoRow(REPO).priority, 'pinned');
   });
 
   test('changing priority leaves every other field untouched', () => {
@@ -117,10 +126,46 @@ describe('db — priority', () => {
     assert.deepEqual(row.pathStacks, { '/api': 'python' });
   });
 
-  test('a rescan never resets priority', () => {
-    db.updateRepoMeta(REPO, { priority: 'critical' });
+  test('a rescan never resets priority or archived', () => {
+    db.updateRepoMeta(REPO, { priority: 'pinned', archived: true });
     db.touchRepo({ path: REPO, relativePath: 'alpha', name: 'alpha' });
-    assert.equal(db.getRepoRow(REPO).priority, 'critical');
+    assert.equal(db.getRepoRow(REPO).priority, 'pinned');
+    assert.equal(db.getRepoRow(REPO).archived, true);
+    db.updateRepoMeta(REPO, { archived: false });
+  });
+});
+
+describe('db — priorities stored before the pinned/normal/low model', () => {
+  test('the five old priorities read as the new model', () => {
+    const cases = {
+      critical: ['pinned', false],
+      high: ['pinned', false],
+      medium: ['normal', false],
+      low: ['low', false],
+      archived: ['normal', true],
+      nonsense: ['normal', false],
+    };
+    for (const [stored, [priority, archived]] of Object.entries(cases)) {
+      assert.equal(db.readPriority(stored), priority, stored);
+      assert.equal(db.readArchived({ priority: stored }), archived, stored);
+    }
+  });
+
+  test('an explicit archived flag wins over the old archived priority', () => {
+    assert.equal(db.readArchived({ priority: 'archived', archived: false }), false);
+  });
+
+  test('setting a new priority on an old "archived" repo keeps it archived', () => {
+    const LEGACY = '/tmp/fixture/legacy';
+    db.touchRepo({ path: LEGACY, relativePath: 'legacy', name: 'legacy' });
+    // what a document written by an older version looks like
+    const repos = db.getDb().collection('repos');
+    const doc = repos.findOne({ path: LEGACY });
+    repos.updateOne(doc._id, { $set: { priority: 'archived' }, $unset: { archived: '' } });
+    assert.equal(db.getRepoRow(LEGACY).archived, true);
+    db.updateRepoMeta(LEGACY, { priority: 'low' });
+    assert.equal(db.getRepoRow(LEGACY).priority, 'low');
+    assert.equal(db.getRepoRow(LEGACY).archived, true);
   });
 });
 
@@ -165,7 +210,8 @@ describe('db — a repo\u2019s full metadata', () => {
 
   test('every field set at once reads back identically, row and map agreeing', () => {
     const meta = {
-      priority: 'high',
+      priority: 'pinned',
+      archived: true,
       notes: 'monorepo — backend is the slow one',
       namespace: 'client-x',
       trackedPaths: ['/', '/frontend', '/api'],
@@ -208,11 +254,12 @@ describe('db — a repo\u2019s full metadata', () => {
 
   test('editing one repo leaves the others alone', () => {
     const untouched = db.getRepoRow(REPO);
-    db.updateRepoMeta(OTHER, { priority: 'archived', notes: 'only beta' });
+    db.updateRepoMeta(OTHER, { priority: 'low', archived: true, notes: 'only beta' });
 
     const after = db.getRepoRow(REPO);
     assert.deepEqual(after, untouched);
-    assert.equal(db.getRepoRow(OTHER).priority, 'archived');
+    assert.equal(db.getRepoRow(OTHER).priority, 'low');
+    assert.equal(db.getRepoRow(OTHER).archived, true);
   });
 
   test('an empty list and an empty map are stored as such, not as a missing value', () => {
@@ -225,7 +272,7 @@ describe('db — a repo\u2019s full metadata', () => {
 
   test('updating an unknown repo changes nothing and creates nothing', () => {
     const countBefore = db.getAllRepoMeta().size;
-    db.updateRepoMeta('/tmp/fixture/never-scanned', { priority: 'critical' });
+    db.updateRepoMeta('/tmp/fixture/never-scanned', { priority: 'pinned' });
     assert.equal(db.getAllRepoMeta().size, countBefore);
     assert.ok(!db.getRepoRow('/tmp/fixture/never-scanned'));
   });

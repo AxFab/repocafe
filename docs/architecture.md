@@ -103,6 +103,28 @@ which prints just the names of unpushed branch tips. A stash costs one `git stas
 case stays at three. `ahead` is counted against the upstream when there is one, null for a branch
 that was never pushed. Remote-tracking refs are as of the last fetch: fetch first for the truth.
 
+## Network git never prompts (`electron/lib/git-network.js`)
+
+`fetch`, `push`, `pull` and the bulk fast-forward run through `runNetworkGit()`, never a bare
+`execFile`. RepoCafé has nowhere to type a password, and a git started from a terminal
+(`npm run dev`) would otherwise ask on *that* terminal and wait until the timeout. So:
+`GIT_TERMINAL_PROMPT=0`; `GIT_ASKPASS`/`SSH_ASKPASS` cleared (a helper inherited from the launching
+shell — VS Code sets one — can't pop up) and `SSH_ASKPASS_REQUIRE=never`; `GCM_INTERACTIVE=never`;
+`ssh -o BatchMode=yes -o ConnectTimeout=15`, appended to the repo's own `core.sshCommand` or the
+environment's `GIT_SSH_COMMAND` when one is set (a bare `GIT_SSH` program is left alone); the
+process starts detached (its own session, no controlling terminal); `GIT_HTTP_LOW_SPEED_*` cuts a
+stalled HTTP transfer; and the process group is killed after 3 minutes. Credential helpers that
+answer without asking (osxkeychain, libsecret, a cached token) and keys already in ssh-agent keep
+working.
+
+A failure is classified from stderr — `auth`, `host-key`, `network`, `not-found`, `timeout` or
+`other` — with a hint (e.g. how to load a key in the agent). `repos:runAction` returns them as
+`failures: [{ remote, reason, hint }]`; a fetch also leaves `lastFetch: { at, ok, failures }` on
+the cached repo (memory only) so the row shows **fetch failed** until a fetch succeeds. Verified
+against a real sshd: an unknown host key, a passphrase-protected key not in the agent and an
+HTTPS remote asking for a login used to wait for input; they now fail in under 200 ms, and the
+same key loaded in ssh-agent still works.
+
 ## Pull (`pullAndRefresh`, `fastForwardAndRefresh`)
 
 Two flavours, both fast-forward only. The per-repo **Pull** action is `git pull --ff-only` on the
@@ -145,12 +167,17 @@ build step, and its API is synchronous, so nothing above `db.js` has to be async
 
 - **`repos`** — one document per repository, with a unique index on `path` (the absolute path is
   the identity; the store's own `_id` never leaves this file). Holds `relativePath`, `name`,
-  `priority`, `notes`, `namespace`, `trackedPaths` (array), `uncheckedRemotes` (array),
+  `priority` (`pinned` | `normal` | `low`), `archived` (boolean), `notes`, `namespace`,
+  `trackedPaths` (array), `uncheckedRemotes` (array),
   `pathStacks` (object, path -> stack label), `lastSeen`/`createdAt` (epoch seconds),
   `actionOverrides` (any action name, custom ones included) and `trustedConfigHash` (the approved
   version of the repo's `.repocafe.json` actions — see docs/actions.md). When a repo has a valid
   `.repocafe.json`, its `paths`/`actions` take precedence over `trackedPaths`/`pathStacks`/
   `actionOverrides` here, section by section.
+- **Priorities from before the pinned/normal/low split** (critical, high, medium, low, and an
+  `archived` *priority*) are translated on read by `readPriority()`/`readArchived()`: critical and
+  high → pinned, medium → normal, the old archived priority → normal + `archived: true`. Nothing is
+  rewritten in bulk; the next save of that repo stores the new values (and keeps it archived).
 - **`actionOverrides`** is nested inside the repo's own document — `{ test: [...], build: [...] }`,
   each an array of `{ name, cwd, command }` steps. It's one-to-one with a repo and always read
   with it, so nesting keeps a repo's whole state in one atomic write. An action whose key is

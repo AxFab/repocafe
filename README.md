@@ -108,12 +108,25 @@ per-platform build settings live in `build/` and the `"build"` key of `package.j
 - **⌘K / Ctrl+K** opens a palette: type a few letters of a repo's name or path, then ↵ for the
   editor, ⌘↵ / Ctrl+↵ for the terminal, ⇧↵ for the file manager, ⌥↵ / Alt+↵ for the web page.
 - **/** jumps to the filter box above the list (Esc clears it).
+- **Priority** is pinned (always on top), normal or low (sorted last). **Archiving** a repo is a
+  separate switch in its edit modal: it leaves every list, the counts and Fetch all / Pull, and
+  lives in the **Archived** view — except that **At risk** still shows it if it holds work that
+  exists only on this machine.
+- **Needs attention** lists every repo with a dot that isn't green: changed or untracked files,
+  or commits not on every checked remote (a repo with no remote included).
 - **At risk** lists what exists only on this machine: uncommitted changes, local branches that
   are on no remote (not just the current one), stashes, and repos with no remote at all.
 - **Fetch all** fetches every repo in the current list; **Pull** then shows which clean repos are
   behind their upstream and fast-forwards them — repos with local changes or local commits are
   listed as skipped, never merged. Each repo's menu also has **Pull (fast-forward)**, and rows
   show **↓N** when there are commits to pull.
+- Every row flags what exists only on this machine (**⚑ 2 unpushed branches · 1 stash**, **no
+  remote**); click it for the details.
+- RepoCafé never asks for a password: a fetch, push or pull that needs one fails at once and says
+  why (**fetch failed** on the row, the reason and a fix in the report). Keep SSH keys in
+  ssh-agent (macOS: `ssh-add --apple-use-keychain ~/.ssh/id_ed25519`) or HTTPS credentials in a
+  credential helper (`git config --global credential.helper osxkeychain`), and accept a new host's
+  key once from a terminal.
 - With more than one scan folder, the sidebar lists them under **Folders**.
 - Besides test/build/deploy/start, a repo can have its own actions (`pack`, `bench`…): **+ New
   action** in its edit modal.
@@ -151,7 +164,7 @@ file-only, and take effect at the next launch:
 | `stackDefaults.test` / `.build` | Default command per detected stack (node/python/go/rust/Java/C/C#), used when a repo has no override | see `electron/config.js` |
 | `terminal.ringBufferLines` | Output lines kept per session step before older ones drop | `10000` |
 
-Per-repo overrides (priority, notes, namespace, which paths to track, which remotes count toward
+Per-repo overrides (priority — pinned, normal or low —, archived, notes, namespace, which paths to track, which remotes count toward
 "needs push", and custom test/build/deploy/start commands) are set from the app itself, via each
 repo's edit modal — they persist to the local database (`~/.repocafe/db.pdb`), not to
 `config.json`.

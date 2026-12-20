@@ -17,8 +17,8 @@ embedded single-file document store (pure JavaScript, synchronous API), chosen s
 there's no native module to rebuild against Electron's bundled Node. Plain JavaScript, no TypeScript, no build step for the
 main process. Design direction is "Roastery" (2b) — see `frontend/src/style.css` for the CSS
 custom properties (`--ink`, `--sidebar-bg`, `--accent`, etc.) and fonts (DM Serif Display + Public
-Sans). Status badges use a rubber-stamp motif (bordered box, uppercase, wide letter-spacing,
-square corners) borrowed from a design direction called "The Receipt".
+Sans). A repo's state is said once: the per-path dots, plus one status line whose first words
+("3 uncommitted files", "Stale", "Clean") are tinted — there is no separate status badge.
 
 ## Running it
 
@@ -66,6 +66,7 @@ electron/
   lib/actions.js              Resolves a repo's actions (built-in + custom), file > DB > stack default
   lib/repo-config.js          Reads/validates/writes a repo's .repocafe.json, hashes its actions
   lib/limit.js                Counting semaphore — caps concurrent git processes during a scan
+  lib/git-network.js          Non-interactive fetch/push/pull: no prompts, timeout, failure reasons
   lib/session-manager.js      Spawns/streams/kills session processes (test/build/deploy/start)
   lib/cache.js                 In-memory TTL cache for the scan result
   lib/patch-validation.js      Shared PATCH-body validation used by ipc/repos.js
@@ -92,6 +93,8 @@ frontend/src/
   components/BulkActions.vue   Fetch all / Pull (fast-forward) over the listed repos, with a plan
   composables/useBulk.js       Runs a bulk action 4 repos at a time, collects the report
   lib/pull.js                  fastForwardBlocker() — renderer copy of the scanner's rule
+  lib/gitFailure.js            Labels and hints for network failure reasons
+  lib/repoFilters.js           Sidebar views + counts (Needs attention = non-green dot, archived rules)
   components/TerminalPanel.vue Right-docked session output panel (tabs/split, resizable)
   composables/useRepos.js      Repo list state, patch, scan — calls window.repocafe.*
   composables/useSession.js    Session state, IPC event subscriptions, start/stop/restart/close
@@ -113,6 +116,11 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
 - **No path encoding**: a repo's identity over IPC is just a plain string argument
   (`ipcRenderer.invoke('repos:patch', repoPath, body)`) — there's no URL to encode it into, so no
   path codec exists anywhere in this codebase. Nothing needs encoding or decoding on either side.
+- **Priority is `pinned | normal | low`, and `archived` is a separate flag.** Older documents hold
+  one of five priorities (critical/high/medium/low/archived); `readPriority()`/`readArchived()` in
+  `db.js` translate them on read — no migration. Views and their sidebar counts share one set of
+  predicates (`frontend/src/lib/repoFilters.js`): archived repos only appear in Archived and At
+  risk, and never in Fetch all / Pull. "Needs attention" is exactly "a dot that isn't green".
 - **Raw vs. resolved, twice over**: `repo.pathStacks` (raw override) vs. `repo.pathStatuses[].stack`
   (resolved); `repo.actionOverrides` (raw) vs. `repo.actions` (resolved step lists). Same pattern
   both times — the edit modal needs the raw form to show "not set, following the default" instead
@@ -138,6 +146,9 @@ file. Read this before touching scanning, persistence, or anything path/stack-re
 - **Bulk pull is fast-forward only and re-checked in the main process**: the renderer's plan is a
   preview; `fastForwardAndRefresh()` re-reads the status and skips anything not strictly behind
   with a clean tree. Never add a bulk operation that merges, rebases or discards.
+- **Network git never prompts**: anything that may talk to a remote goes through
+  `runNetworkGit()` (git-network.js). A plain `execFile('git', ['fetch'…])` would ask for a
+  password on the terminal RepoCafé was started from and hang there.
 - **Every read-only git call in the scanner goes through `git()`** (and so through the limiter).
   Don't add an `execFile('git', …)` beside it, and don't call `gitLimiter` from inside a task that
   already holds a slot.

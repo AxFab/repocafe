@@ -4,6 +4,7 @@ import Icon from './Icon.vue';
 import { useBulk, pullPlan } from '../composables/useBulk.js';
 import { useSettings } from '../composables/useSettings.js';
 import { BLOCKER_LABELS } from '../lib/pull.js';
+import { describeFailures, failureHints } from '../lib/gitFailure.js';
 
 // "Fetch" then "Pull" for every repo in the current list. Fetch is read-only and starts at once;
 // Pull first shows exactly which repos would be fast-forwarded and which are skipped and why.
@@ -52,6 +53,8 @@ async function onConfirmPull() {
 }
 
 const report = computed(() => bulk.report);
+// One explanation per kind of failure (e.g. how to set up credentials), not one per repo.
+const reportHints = computed(() => failureHints((report.value?.failed ?? []).flatMap((f) => f.failures ?? [])));
 
 function onClickAway(e) {
   if (panelOpen.value && !root.value?.contains(e.target)) panelOpen.value = false;
@@ -99,12 +102,17 @@ function behindText(repo) {
         <ul v-if="report.failed.length || report.skipped.length" class="rows">
           <li v-for="f in report.failed" :key="f.repo.path" class="row fail">
             <span class="name">{{ f.repo.name }}</span>
-            <span class="why">{{ f.error.split('\n').filter(Boolean).pop() || 'failed' }}</span>
+            <span class="why" :title="f.error">{{
+              f.failures?.length ? describeFailures(f.failures) : f.error.split('\n').filter(Boolean).pop() || 'failed'
+            }}</span>
           </li>
           <li v-for="s in report.skipped" :key="s.repo.path" class="row">
             <span class="name">{{ s.repo.name }}</span>
             <span class="why">{{ BLOCKER_LABELS[s.reason] ?? s.reason }}</span>
           </li>
+        </ul>
+        <ul v-if="reportHints.length" class="hints">
+          <li v-for="h in reportHints" :key="h">{{ h }}</li>
         </ul>
         <div class="panel-actions">
           <button class="btn" @click="panelOpen = false">Close</button>
@@ -283,6 +291,16 @@ h4 {
 
 .row.fail .why {
   color: var(--critical);
+}
+
+.hints {
+  margin: 10px 0 0;
+  padding: 8px 10px 8px 24px;
+  background: rgba(155, 60, 30, 0.07);
+  border-radius: 7px;
+  font: 400 12px var(--font-sans);
+  color: var(--body-text);
+  line-height: 1.45;
 }
 
 .panel-actions {

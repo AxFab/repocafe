@@ -81,7 +81,8 @@ describe('scanRepos', { skip }, () => {
   test('carries the per-repo metadata from the database onto the scan result', async () => {
     const repos = await scanRepos({ scanRoot, ignoredFolders: ['node_modules'], stackDefaults });
     for (const repo of repos) {
-      assert.equal(repo.priority, 'medium');
+      assert.equal(repo.priority, 'normal');
+      assert.equal(repo.archived, false);
       assert.equal(repo.namespace, 'default');
       assert.deepEqual(repo.trackedPaths, ['/']);
     }
@@ -140,7 +141,8 @@ describe('scanRepos — metadata a scan must not lose', { skip }, () => {
 
     const repoPath = path.join(scanRoot, 'edited-repo');
     const meta = {
-      priority: 'critical',
+      priority: 'pinned',
+      archived: true,
       notes: 'flaky integration tests — accents: éàü',
       namespace: 'client-x',
       trackedPaths: ['/', '/api'],
@@ -188,7 +190,8 @@ describe('scanRepos — metadata a scan must not lose', { skip }, () => {
     const repos = await scanRepos({ scanRoot, ignoredFolders: ['node_modules'], stackDefaults });
     const fresh = repos.find((r) => r.name === 'clean-repo');
 
-    assert.equal(fresh.priority, 'medium');
+    assert.equal(fresh.priority, 'normal');
+    assert.equal(fresh.archived, false);
     assert.equal(fresh.namespace, 'default');
     assert.equal(fresh.notes, null);
     assert.deepEqual(fresh.trackedPaths, ['/']);

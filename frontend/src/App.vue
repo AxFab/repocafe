@@ -10,7 +10,7 @@ import Icon from './components/Icon.vue';
 import { useRepos } from './composables/useRepos.js';
 import { useSession } from './composables/useSession.js';
 import { useSettings } from './composables/useSettings.js';
-import { daysSince } from './lib/relativeTime.js';
+import { VIEWS, PRIORITY_RANK } from './lib/repoFilters.js';
 
 const {
   repos,
@@ -19,9 +19,7 @@ const {
   error,
   lastScannedAt,
   namespaces,
-  needsAttentionCount,
-  goneColdCount,
-  atRiskCount,
+  viewCounts,
   fetchRepos,
   scanNow,
   fetchNamespaces,
@@ -64,15 +62,24 @@ const activeFilter = ref({ type: 'view', key: 'all' }); // { type: 'view'|'names
 const showingSettings = computed(() => activeFilter.value.type === 'settings');
 const sortBy = ref('priority'); // 'priority' | 'recent'
 
-const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3, archived: 4 };
-
 const NAV_ITEMS = [
   { key: 'all', label: 'All repos' },
   { key: 'attention', label: 'Needs attention' },
   { key: 'risk', label: 'At risk' },
   { key: 'cold', label: 'Gone cold' },
   { key: 'notes', label: 'Notes' },
+  { key: 'archived', label: 'Archived' },
 ];
+
+// Archived only appears once something is archived (or while it's the open view).
+const navItems = computed(() =>
+  NAV_ITEMS.filter(
+    (item) =>
+      item.key !== 'archived' ||
+      viewCounts.value.archived > 0 ||
+      (activeFilter.value.type === 'view' && activeFilter.value.key === 'archived')
+  )
+);
 
 function selectView(key) {
   activeFilter.value = { type: 'view', key };
@@ -99,7 +106,7 @@ function rootLabel(root) {
 
 const rootCounts = computed(() => {
   const counts = {};
-  for (const r of repos.value) counts[r.root] = (counts[r.root] ?? 0) + 1;
+  for (const r of repos.value) if (!r.archived) counts[r.root] = (counts[r.root] ?? 0) + 1;
   return counts;
 });
 
@@ -107,10 +114,11 @@ function repoNamespace(r) {
   return r.namespace || 'default';
 }
 
-// Repo counts per namespace, for the sidebar list.
+// Repo counts per namespace, for the sidebar list (archived repos aside, like the lists).
 const namespaceCounts = computed(() => {
   const counts = {};
   for (const r of repos.value) {
+    if (r.archived) continue;
     const ns = repoNamespace(r);
     counts[ns] = (counts[ns] ?? 0) + 1;
   }
@@ -132,7 +140,7 @@ const sectionCopy = computed(() => {
     all: { title: 'All repos', desc: 'Every repository under your scan folders.' },
     attention: {
       title: 'Needs attention',
-      desc: 'Uncommitted work and unpushed commits, oldest first.',
+      desc: 'Every repo with a dot that isn’t green: changed or untracked files, or commits not on every checked remote (or no remote at all).',
     },
     cold: { title: 'Gone cold', desc: 'Repos with no commits in over two months.' },
     risk: {
@@ -140,23 +148,21 @@ const sectionCopy = computed(() => {
       desc: 'Work that exists only on this machine: uncommitted changes, branches on no remote, stashes, repos with no remote at all.',
     },
     notes: { title: 'Notes', desc: 'Repos you left yourself a reminder on.' },
+    archived: {
+      title: 'Archived',
+      desc: 'Shelved repos, kept out of every other list and of Fetch all / Pull — except At risk, which still flags work that exists only here.',
+    },
   }[activeFilter.value.key];
 });
 
 const filteredRepos = computed(() => {
   let list = repos.value;
   if (activeFilter.value.type === 'namespace') {
-    list = list.filter((r) => repoNamespace(r) === activeFilter.value.key);
+    list = list.filter((r) => !r.archived && repoNamespace(r) === activeFilter.value.key);
   } else if (activeFilter.value.type === 'root') {
-    list = list.filter((r) => r.root === activeFilter.value.key);
-  } else if (activeFilter.value.key === 'attention') {
-    list = list.filter((r) => r.hasUncommitted || r.aheadCount > 0);
-  } else if (activeFilter.value.key === 'risk') {
-    list = list.filter((r) => r.atRisk?.any);
-  } else if (activeFilter.value.key === 'cold') {
-    list = list.filter((r) => daysSince(r.lastCommitDate) > 60);
-  } else if (activeFilter.value.key === 'notes') {
-    list = list.filter((r) => r.notes && r.notes.trim().length > 0);
+    list = list.filter((r) => !r.archived && r.root === activeFilter.value.key);
+  } else if (activeFilter.value.type === 'view') {
+    list = list.filter(VIEWS[activeFilter.value.key] ?? VIEWS.all);
   }
 
   const needle = searchText.value.trim().toLowerCase();
@@ -168,16 +174,23 @@ const filteredRepos = computed(() => {
     );
   }
 
+  const rank = (r) => PRIORITY_RANK[r.priority] ?? PRIORITY_RANK.normal;
   return [...list].sort((a, b) => {
     if (sortBy.value === 'priority') {
-      const rankDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      const rankDiff = rank(a) - rank(b);
       if (rankDiff !== 0) return rankDiff;
       return (b.lastCommitDate ?? '').localeCompare(a.lastCommitDate ?? '');
     }
-    // 'recent' — oldest last commit first (surfaces things that need a look)
+    // 'recent' — pinned repos stay on top; then oldest last commit first (surfaces things that
+    // need a look)
+    const pinDiff = (b.priority === 'pinned') - (a.priority === 'pinned');
+    if (pinDiff !== 0) return pinDiff;
     return (a.lastCommitDate ?? '').localeCompare(b.lastCommitDate ?? '');
   });
 });
+
+// Fetch all / Pull work on the listed repos, archived ones never included (At risk lists them).
+const bulkRepos = computed(() => filteredRepos.value.filter((r) => !r.archived));
 
 const lastScanLabel = computed(() => {
   if (!lastScannedAt.value) return 'never';
@@ -233,26 +246,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
 
       <nav class="nav">
         <button
-          v-for="item in NAV_ITEMS"
+          v-for="item in navItems"
           :key="item.key"
           class="nav-item"
           :class="{ active: activeFilter.type === 'view' && activeFilter.key === item.key }"
           @click="selectView(item.key)"
         >
           {{ item.label }}
-          <span class="nav-count">
-            {{
-              item.key === 'all'
-                ? repos.length
-                : item.key === 'attention'
-                ? needsAttentionCount
-                : item.key === 'cold'
-                ? goneColdCount
-                : item.key === 'risk'
-                ? atRiskCount
-                : repos.filter((r) => r.notes?.trim()).length
-            }}
-          </span>
+          <span class="nav-count">{{ viewCounts[item.key] }}</span>
         </button>
       </nav>
 
@@ -326,7 +327,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown));
         <span class="content-title">{{ sectionCopy.title }}</span>
         <template v-if="!showingSettings">
           <BulkActions
-            :repos="filteredRepos"
+            v-if="!(activeFilter.type === 'view' && activeFilter.key === 'archived')"
+            :repos="bulkRepos"
             :scope-all="activeFilter.type === 'view' && activeFilter.key === 'all' && !searchText.trim()"
           />
           <label class="search-box">

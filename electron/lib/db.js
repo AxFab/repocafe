@@ -83,6 +83,20 @@ function readStringMap(value, fallback) {
   return fallback;
 }
 
+// Priority is pinned / normal / low; "archived" is a separate flag. Documents written before that
+// split hold one of five priorities — read them through these two instead of migrating:
+// critical and high → pinned, medium → normal, low → low, and the old 'archived' priority → normal
+// with the archived flag set. The next write of a priority replaces the old value.
+export const PRIORITIES = ['pinned', 'normal', 'low'];
+const LEGACY_PRIORITY = { critical: 'pinned', high: 'pinned', medium: 'normal', low: 'low', archived: 'normal' };
+export function readPriority(value) {
+  if (PRIORITIES.includes(value)) return value;
+  return LEGACY_PRIORITY[value] ?? 'normal';
+}
+export function readArchived(doc) {
+  return doc?.archived === true || (doc?.archived === undefined && doc?.priority === 'archived');
+}
+
 const readTrackedPaths = (value) => readStringArray(value, ['/']);
 const readUncheckedRemotes = (value) => readStringArray(value, []);
 const readPathStacks = (value) => readStringMap(value, {});
@@ -97,7 +111,8 @@ function toRepoRow(doc) {
     path: doc.path,
     relativePath: doc.relativePath,
     name: doc.name,
-    priority: doc.priority ?? 'medium',
+    priority: readPriority(doc.priority),
+    archived: readArchived(doc),
     notes: doc.notes ?? null,
     namespace: doc.namespace ?? 'default',
     trackedPaths: readTrackedPaths(doc.trackedPaths),
@@ -119,7 +134,8 @@ export function getAllRepoMeta() {
     rows.map((doc) => [
       doc.path,
       {
-        priority: doc.priority ?? 'medium',
+        priority: readPriority(doc.priority),
+        archived: readArchived(doc),
         notes: doc.notes ?? null,
         namespace: doc.namespace ?? 'default',
         trackedPaths: readTrackedPaths(doc.trackedPaths),
@@ -169,7 +185,8 @@ export function touchRepo({ path: repoPath, relativePath, name }) {
     path: repoPath,
     relativePath,
     name,
-    priority: 'medium',
+    priority: 'normal',
+    archived: false,
     notes: null,
     namespace: 'default',
     trackedPaths: ['/'],
@@ -181,14 +198,14 @@ export function touchRepo({ path: repoPath, relativePath, name }) {
   });
 }
 
-/** Updates priority, notes, namespace, trackedPaths, uncheckedRemotes, and/or pathStacks for a
+/** Updates priority, archived, notes, namespace, trackedPaths, uncheckedRemotes, and/or pathStacks for a
  *  repo. Only the fields actually passed are written — `undefined` means "leave this alone", which
  *  is the shape validateRepoPatch() produces. Repo must already exist (via touchRepo); updating
  *  an unknown repo is a no-op rather than an insert, so a stale path from the UI can't create a
  *  ghost row. */
 export function updateRepoMeta(
   repoPath,
-  { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks } = {}
+  { priority, archived, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks } = {}
 ) {
   const repos = reposCollection();
   const existing = repos.findOne({ path: repoPath });
@@ -196,6 +213,9 @@ export function updateRepoMeta(
 
   const fields = {};
   if (priority !== undefined) fields.priority = priority;
+  // Writing a new priority over the legacy 'archived' one must not lose the archived state.
+  if (archived !== undefined) fields.archived = archived;
+  else if (priority !== undefined && readArchived(existing)) fields.archived = true;
   if (notes !== undefined) fields.notes = notes;
   if (namespace !== undefined) fields.namespace = namespace;
   if (trackedPaths !== undefined) fields.trackedPaths = trackedPaths;

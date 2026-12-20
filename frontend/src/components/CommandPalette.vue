@@ -32,7 +32,7 @@ const results = computed(() => {
   if (!q) {
     // No query: most recently committed first — usually what you were just working on.
     const recent = [...repos.value]
-      .filter((r) => r.priority !== 'archived')
+      .filter((r) => !r.archived)
       .sort((a, b) => (b.lastCommitDate ?? '').localeCompare(a.lastCommitDate ?? ''))
       .slice(0, MAX_RESULTS)
       .map((repo) => ({ kind: 'repo', repo }));
@@ -146,7 +146,7 @@ function onKeydown(e) {
           <template v-if="item.kind === 'repo'">
             <span class="item-name">{{ item.repo.name }}</span>
             <span class="item-path">{{ item.repo.relativePath }}</span>
-            <span class="item-ns">{{ item.repo.namespace }}</span>
+            <span class="item-ns">{{ item.repo.archived ? 'archived' : item.repo.namespace }}</span>
           </template>
           <template v-else>
             <Icon :name="item.key === 'settings' ? 'gear' : 'search'" class="cmd-icon" />

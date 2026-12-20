@@ -3,7 +3,8 @@
 // Its own module rather than inline in the IPC handler: it's the one place where anything the
 // renderer sends gets checked before it reaches the database, which makes it worth reading — and
 // testing — on its own (see test/unit/patch-validation.test.js).
-export const VALID_PRIORITIES = ['critical', 'high', 'medium', 'low', 'archived'];
+// pinned sorts first, low last; archiving is the separate `archived` flag (see db.js).
+export const VALID_PRIORITIES = ['pinned', 'normal', 'low'];
 // The four actions every repo knows about. Any other name matching ACTION_NAME_PATTERN is a
 // custom action (pack, bench, lint…) and is just as overridable. push/fetch are built-in and have
 // no user-provided command at all, so they can never be used as a name — nor can pull.
@@ -53,11 +54,15 @@ function normalizeSubpath(input) {
  * callers pass `patch` straight to `updateRepoMeta`/`setActionOverride`.
  */
 export function validateRepoPatch(body) {
-  let { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo } =
+  let { priority, archived, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo } =
     body ?? {};
 
   if (priority !== undefined && !VALID_PRIORITIES.includes(priority)) {
     return { error: `priority must be one of: ${VALID_PRIORITIES.join(', ')}` };
+  }
+
+  if (archived !== undefined && typeof archived !== 'boolean') {
+    return { error: 'archived must be true or false' };
   }
 
   if (namespace !== undefined) {
@@ -206,6 +211,6 @@ export function validateRepoPatch(body) {
   }
 
   return {
-    patch: { priority, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo },
+    patch: { priority, archived, notes, namespace, trackedPaths, uncheckedRemotes, pathStacks, actionOverrides, storeInRepo },
   };
 }
