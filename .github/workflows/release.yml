@@ -4,9 +4,10 @@
 # Actions tab. Each platform has to build on its own runner: the .dmg target shells out to
 # macOS-only tools, and electron-builder can't cross-compile an NSIS installer from Linux.
 #
-# Nothing is signed or notarized (no Apple Developer account, no Windows code-signing cert), so
-# the macOS build needs the right-click > Open dance on first launch and Windows will show a
-# SmartScreen warning. See the README's "Packaging" section.
+# Nothing is signed with a real certificate or notarized (no Apple Developer account, no Windows
+# code-signing cert). The macOS app is ad-hoc signed (package.json, mac.identity "-") so macOS
+# offers "Open Anyway" on first launch instead of calling it damaged; Windows shows a SmartScreen
+# warning. See the README's "Packaging" section.
 #
 # Besides the installers, each build uploads the files the in-app updater reads (latest.yml,
 # latest-mac.yml, latest-linux.yml, *.blockmap). The release is created as a draft: installed
@@ -66,7 +67,8 @@ jobs:
 
       - name: Build frontend + package app
         # CSC_IDENTITY_AUTO_DISCOVERY=false stops electron-builder from picking up a signing
-        # identity that happens to sit in the runner's keychain — builds stay deliberately unsigned.
+        # identity that happens to sit in the runner's keychain — the macOS app gets only the
+        # ad-hoc signature set in package.json.
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

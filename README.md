@@ -94,6 +94,18 @@ Tagging a release (`git tag v0.1.0 && git push origin v0.1.0`) runs the same thr
 GitHub-hosted runners and attaches the results to a draft GitHub Release — see
 `.github/workflows/release.yml`.
 
+The macOS build is ad-hoc signed (`"identity": "-"`), not signed with an Apple Developer ID, so
+the first time you open it macOS says it can't verify the app. Click **Done**, then open
+**System Settings › Privacy & Security** and click **Open Anyway** next to RepoCafe. After that it
+opens normally. Without any signature at all, macOS would call the app "damaged" and offer no way
+to open it.
+
+The packaged app is named `RepoCafe` (no accent) on purpose: with `RepoCafé` as the bundle and
+executable name, the macOS build crashed at launch before running any code. The window title still
+reads "RepoCafé".
+
+App icon and per-platform build settings live in `build/` and the `"build"` key of `package.json`.
+
 ### Updates
 
 Packaged apps can update themselves from this repo's GitHub Releases. On first launch RepoCafé

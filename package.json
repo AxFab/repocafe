@@ -32,7 +32,7 @@
   },
   "build": {
     "appId": "net.axfab.repocafe",
-    "productName": "RepoCafé",
+    "productName": "RepoCafe",
     "copyright": "Copyright © 2026 Fabien Bavent",
     "artifactName": "${name}-${version}-${arch}.${ext}",
     "directories": {
@@ -54,6 +54,7 @@
         "dmg",
         "zip"
       ],
+      "identity": "-",
       "hardenedRuntime": false,
       "gatekeeperAssess": false
     },
