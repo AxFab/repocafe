@@ -49,11 +49,6 @@ export function resolveAction(actionKey, { repoPath, pathStatuses, stackDefaults
   return { steps: [], source: null };
 }
 
-/** Backwards-compatible: just the steps. */
-export function resolveSteps(actionKey, context) {
-  return resolveAction(actionKey, context).steps;
-}
-
 /** Every action name a repo has: the built-ins, then custom ones from the file, then from the DB. */
 export function actionKeysFor(repoPath, fileActions) {
   const keys = [...ACTION_KEYS];
@@ -83,21 +78,6 @@ export function resolveRepoActions(repoPath, pathStatuses, { stackDefaults, file
     overrides[key] = fileActions?.[key]?.length ? fileActions[key] : local[key] ?? [];
   }
   return { actions, sources, overrides };
-}
-
-/** Every action's resolved step list (see resolveRepoActions). */
-export function resolveAllActions(repoPath, pathStatuses, config, fileActions) {
-  return resolveRepoActions(repoPath, pathStatuses, { stackDefaults: config?.stackDefaults, fileActions }).actions;
-}
-
-/**
- * Every action's *raw* database override — always an array per key ([] means "no override,
- * falls through"). The edit modal needs this to tell "an override is explicitly set" apart from
- * "nothing set, currently following the stack default".
- */
-export function getActionOverrides(repoPath) {
-  const local = getActionOverrideMap(repoPath);
-  return Object.fromEntries(actionKeysFor(repoPath).map((key) => [key, local[key] ?? []]));
 }
 
 /** cwd for a step is repo-relative like '/' or '/frontend' (same convention as trackedPaths) —

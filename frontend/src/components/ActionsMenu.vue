@@ -21,12 +21,11 @@ const isSessionAction = (key) => !BUILTIN_KEYS.includes(key);
 
 const open = ref(false);
 const root = ref(null);
-// Keyed by action key -> { exitCode, stdout, stderr, expanded } | undefined — push/fetch only;
+// Keyed by action key -> { exitCode, stdout, stderr, expanded } | undefined — built-ins only;
 // session actions stream to the terminal panel instead, see docs/actions.md.
 const results = reactive({});
-// Keyed by action key -> boolean, true only for the brief POST round-trip that starts a session
-// (not for the session's whole lifetime — the one-session-per-repo rule is what actually prevents
-// a second run, not a disabled button; see session-manager.js's concurrency gate).
+// Keyed by action key -> boolean, true only while the call that starts a session is in flight.
+// A second run is prevented by the one-session-per-repo rule in session-manager.js, not here.
 const starting = reactive({});
 
 // Push/fetch are always offered — they're built-in, remote-fan-out actions with no per-repo

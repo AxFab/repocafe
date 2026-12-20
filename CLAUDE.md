@@ -23,10 +23,8 @@ Sans). A repo's state is said once: the per-path dots, plus one status line whos
 ## Running it
 
 ```bash
-npm install && (cd frontend && npm install)
-
-cd frontend && npm run dev   # terminal 1 — Vite dev server, http://localhost:5173
-npm run dev                  # terminal 2 — Electron, loads the dev server URL with HMR
+npm install
+npm run dev   # Vite dev server + Electron pointed at it, with HMR (scripts/dev.mjs)
 ```
 
 `npm start` (after `npm run build`) runs the built frontend with no dev server at all — one
@@ -45,8 +43,7 @@ directly through `page.evaluate()` to exercise IPC handlers, `pgrep -af` to conf
 process tree got killed (not just that `child.kill()` returned — watch out for `pgrep` patterns
 matching your own test harness's argv, anchor tightly), and Playwright screenshots for UI
 correctness. Do the same for new work in this area rather than reasoning about it from the code
-alone — this codebase has a history of bugs that only showed up under that kind of concrete check
-(see `docs/actions.md`'s and this repo's session-engine history).
+alone — bugs in this area tend to show up only under that kind of concrete check.
 
 ## Where things live
 
@@ -195,8 +192,7 @@ None currently known.
 
 ## Status
 
-Actions/sessions (push, fetch, test, build, deploy, start) and the terminal panel are fully
-implemented — see `docs/actions.md`'s status line. Packaging is done: `electron-builder` is
+Packaging: `electron-builder` is
 configured (the `"build"` key in `package.json`, icon assets in `build/`) and produces a real,
 verified `.app`/`.zip` for macOS arm64 (`npm run dist:mac`), plus configured-but-less-tested `.exe`
 (`dist:win`) and AppImage (`dist:linux`) targets — see the README's "Packaging" section. The `.dmg`
@@ -213,6 +209,6 @@ journal; the IPC handlers are the notable gap, listed in
 `test/README.md`. CI (`.github/workflows/ci.yml`) runs tests + a frontend build on every push;
 `.github/workflows/release.yml` builds and attaches the three platform installers on a `v*` tag.
 
-Not implemented / explicitly out of scope for v1: stdin into a running session process, dependency
-ordering between `start` steps, health checks/readiness probes, persisted history of closed
-sessions, ANSI color rendering in the terminal panel (plain monospace today).
+Out of scope: stdin into a running session process, dependency ordering between `start` steps,
+health checks/readiness probes, persisted history of closed sessions, ANSI color rendering in the
+terminal panel (plain monospace).

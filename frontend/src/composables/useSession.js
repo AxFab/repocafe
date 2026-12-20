@@ -4,9 +4,8 @@ import { computed, ref } from 'vue';
 // docs/actions.md's concurrency rule), plus which one the terminal panel shows. `session` is that
 // shown session, full replay-shaped (steps carry `.lines`), or null when there are none.
 //
-// Talks to the main process over IPC (window.repocafe, exposed by electron/preload.cjs). There's
-// no reconnect path on purpose: IPC listeners don't drop the way a network connection does; a full
-// renderer reload just re-runs connect() from scratch.
+// Talks to the main process over IPC (window.repocafe, exposed by electron/preload.cjs). A
+// reloaded renderer just runs connect() again, which replays every session.
 const sessions = ref({}); // id -> replay-shaped session
 const activeId = ref(null);
 const panelOpen = ref(false);

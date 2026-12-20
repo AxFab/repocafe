@@ -57,7 +57,6 @@ describe('scanRepos', { skip }, () => {
     const clean = repos.find((r) => r.name === 'clean-repo');
 
     assert.equal(clean.hasUncommitted, false);
-    assert.equal(clean.hasUntracked, false);
     assert.equal(clean.changedFiles, 0);
     assert.equal(clean.hasRemote, false, 'the fixture has no remote configured');
     assert.equal(clean.branch, 'main');
@@ -74,8 +73,8 @@ describe('scanRepos', { skip }, () => {
     const dirty = repos.find((r) => r.name === 'dirty-repo');
 
     assert.equal(dirty.hasUncommitted, true);
-    assert.equal(dirty.hasUntracked, true);
     assert.ok(dirty.changedFiles >= 2);
+    assert.equal(dirty.pathStatuses[0].dot, 'red', 'a modified file outranks the untracked one');
   });
 
   test('carries the per-repo metadata from the database onto the scan result', async () => {

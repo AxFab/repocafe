@@ -11,8 +11,8 @@
   "type": "module",
   "main": "electron/main.js",
   "scripts": {
-    "dev": "ELECTRON_DEV_SERVER_URL=http://localhost:5173 electron .",
-    "build": "cd frontend && npm run build",
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build --config frontend/vite.config.js",
     "start": "electron .",
     "test": "node --test \"test/**/*.test.js\"",
     "test:watch": "node --test --watch \"test/**/*.test.js\"",
@@ -23,9 +23,12 @@
     "dist:linux": "npm run build && electron-builder --linux"
   },
   "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
     "electron": "^43.0.0",
     "electron-builder": "^26.15.3",
-    "png2icons": "^2.0.1"
+    "png2icons": "^2.0.1",
+    "vite": "^5.4.21",
+    "vue": "^3.5.41"
   },
   "build": {
     "appId": "net.axfab.repocafe",

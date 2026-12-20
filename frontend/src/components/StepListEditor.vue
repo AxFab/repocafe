@@ -1,6 +1,6 @@
 <script setup>
-// Editor for one action's step list ([{ name, cwd, command }]) — used for the Test/Build/Deploy/
-// Start rail sections in RepoEditModal.vue. An empty list means "no override" (see
+// Editor for one action's step list ([{ name, cwd, command }]) — every action section of
+// RepoEditModal.vue. An empty list means "no override" (see
 // docs/actions.md's resolution chain): for test/build that falls through to the stack default,
 // which this component previews read-only via `previewSteps` so editing still feels grounded in
 // what's actually configured to run right now, not a blank slate.

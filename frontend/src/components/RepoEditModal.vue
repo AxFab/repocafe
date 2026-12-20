@@ -20,10 +20,8 @@ const BUILTIN_ACTIONS = ['test', 'build', 'deploy', 'start'];
 const ACTION_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 const RESERVED = ['push', 'fetch', 'pull', 'fast-forward'];
 
-// Mirrors the app's own sidebar nav — a left rail so this form can grow (test/build/deploy/start
-// step-list editors alongside the simpler fields) without becoming one long scroll of unrelated
-// sections. Each item shows just its own section; About/Tracked Paths/Remotes existed before as
-// flat fields, the four action sections are new.
+// A left rail like the app's sidebar: one section at a time, so the step-list editors don't turn
+// the form into one long scroll.
 const FIXED_RAIL = [
   { key: 'about', label: 'About' },
   { key: 'paths', label: 'Tracked Paths & Stack' },
@@ -213,18 +211,9 @@ function save() {
     priority: draft.priority,
     archived: draft.archived,
     notes: draft.notes,
-    // Every field below must end up as a PLAIN object/array/string with no Vue reactive Proxy
-    // anywhere inside it. `draft` is a Vue reactive() object, so anything read off it — arrays,
-    // nested objects, and any object nested inside THOSE — comes back Proxy-wrapped, recursively,
-    // no matter what was originally assigned there. Electron's contextBridge/IPC sends this whole
-    // payload to the main process via the structured clone algorithm, which cannot clone a Proxy
-    // at all: it throws "An object could not be cloned." (not a validation error, and not
-    // specific to which field it was), the IPC call rejects, and since nothing here awaits or
-    // catches that rejection the modal already closed as if the save succeeded. Primitives
-    // (namespace/priority/notes) are naturally exempt — Vue never wraps primitive values — but
-    // every array/object below needs an explicit deep-enough copy, not just a shallow one: a
-    // one-level `.filter()`/`.map()`/spread only rebuilds the outer array or object shell, and
-    // still hands back the same Proxy-wrapped elements/values it contained.
+    // Everything below must be plain data: `draft` is reactive, so every array and object read
+    // off it is a Proxy, recursively, and IPC's structured clone refuses Proxies ("An object could
+    // not be cloned"). Each value is rebuilt deep enough to contain none.
     trackedPaths: [...draft.trackedPaths], // array of plain strings — one level is enough
     pathStacks: { ...draft.pathStacks }, // object of plain strings — one level is enough
     uncheckedRemotes: Object.entries(draft.remoteChecks)
@@ -237,11 +226,8 @@ function save() {
       ...removedActions.value.map((key) => [key, []]),
       ...actionKeys.value.map((key) => [
         key,
-        // Each step is itself an object ({name, cwd, command}), so filtering the array isn't
-        // enough — every surviving step needs rebuilding into a plain object too, or the ones
-        // that pass the filter are still the reactive proxies draft.actionOverrides holds them
-        // as. Drop rows with no command rather than send something the server would reject —
-        // matches the silent-ignore pattern already used for an invalid tracked path above.
+        // Steps are objects too, so each is rebuilt. Rows without a command are dropped, like an
+        // invalid tracked path above.
         draft.actionOverrides[key]
           .filter((s) => s.command.trim())
           .map((s) => ({ name: s.name, cwd: s.cwd, command: s.command })),

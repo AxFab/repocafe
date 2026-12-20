@@ -158,7 +158,7 @@ async function scanAll() {
     stackDefaults: config.stackDefaults,
   });
   const decorated = repos.map((r) => ({ ...r, remotes: withLinks(r.remotes) }));
-  setCached(decorated, Infinity); // kept fresh by the watchers, not by expiry
+  setCached(decorated);
   syncWatchers();
   return decorated;
 }
@@ -202,8 +202,6 @@ export function registerRepoHandlers() {
     };
   });
 
-  // repoPath arrives as a plain IPC argument, not a URL segment — no base64url encode/decode
-  // needed anywhere in this file, see docs/architecture.md's path-encoding note.
   ipcMain.handle('repos:patch', async (event, repoPath, body) => {
     const config = getConfig();
     const validated = validateRepoPatch(body);
@@ -302,11 +300,6 @@ export function registerRepoHandlers() {
         stdout: results.map((r) => (named ? `[${r.name}]\n${r.stdout}` : r.stdout)).join('\n'),
         stderr: results.map((r) => (named && r.stderr ? `[${r.name}]\n${r.stderr}` : r.stderr)).filter(Boolean).join('\n'),
         status: refreshed,
-        // kept for older callers that read these at the top level
-        remotes: refreshed.remotes,
-        needsPush: refreshed.needsPush,
-        pathStatuses: refreshed.pathStatuses,
-        actions: refreshed.actions,
       };
     }
 

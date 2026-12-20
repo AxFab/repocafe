@@ -10,7 +10,6 @@ import { registerDiskHandlers } from './disk.js';
 import { registerActivityHandlers } from './activity.js';
 
 export function registerIpcHandlers() {
-  ipcMain.handle('ping', () => 'pong');
   registerRepoHandlers();
   registerSessionHandlers();
   registerSettingsHandlers();

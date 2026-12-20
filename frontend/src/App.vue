@@ -668,11 +668,8 @@ onBeforeUnmount(() => {
   transition: margin-right 0.15s ease;
 }
 
-/* Light-context scrollbar for the main window's own scroll — moved here from style.css's old
-   `html` selector now that .content is its own scroll container instead of the page. Living on
-   .content (rather than html) means it renders at .content's inner-right edge, which naturally
-   sits just left of the terminal panel once contentStyle's margin-right pushes .content over,
-   instead of staying pinned to the outer viewport edge underneath the panel. */
+/* .content is the main scroll container (not the page), so its scrollbar sits at its own right
+   edge — just left of the terminal panel when contentStyle pushes it over, never under it. */
 .content::-webkit-scrollbar {
   width: 10px;
 }

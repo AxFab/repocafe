@@ -1,21 +1,8 @@
 # Actions & sessions — design
 
-Status: implemented. push/fetch's remote fan-out, the resolution chain, the rail-nav step-list
-editor in the repo edit modal, and the full session engine (spawn, ring buffers, live streaming,
-stop/restart, the global one-session rule, and the terminal panel UI) are all in place. This doc
-stays as the reference for why it's shaped the way it is.
-
-## Why this exists
-
-Today every repo shows the same four buttons because the UI just lists whatever keys exist in
-the global `config.json` actions object, regardless of whether a given repo actually has that
-script. `fetch` fans out over every checked remote; `push` doesn't, even though it's the natural
-mirror of fetch. There's no way to express "this build has three steps that must run in order"
-or "start this repo" without stretching the existing run-once-and-capture-the-output model past
-what it was built for.
-
-This doc defines a model that covers all six actions with one execution engine, and adds the new
-"session" concept `start` needs without turning it into a second, unrelated feature.
+How actions are modelled and run: the built-in git actions, step lists and where they come from,
+the session engine, and the terminal panel. One execution engine covers every configurable action;
+`start` differs only by a mode flag.
 
 ## The six actions
 
@@ -28,12 +15,9 @@ This doc defines a model that covers all six actions with one execution engine, 
 | `deploy` | configurable | step list, repo-only | serial | finite |
 | `start` | configurable | step list, repo-only | parallel | long-running, until stopped |
 
-`push` and `fetch` are unchanged in spirit from what exists now, except `push` gains the same
-per-checked-remote fan-out `fetch` already has — that inconsistency was the first thing worth
-fixing regardless of anything else here.
+`push` and `fetch` both fan out over every checked remote.
 
-`test`, `build`, `deploy`, and `start` all become **step lists** instead of single command
-strings: `[{ name, cwd, command }]`. A simple repo's build is just a one-element list, so nothing
+`test`, `build`, `deploy`, and `start` are **step lists** rather than single command strings: `[{ name, cwd, command }]`. A simple repo's build is just a one-element list, so nothing
 gets more complicated for the common case — but a monorepo can express "build shared, then
 backend, then frontend" or "run frontend dev and backend dev together" with the same shape. The
 only thing that differs between them is how the engine runs that list:
@@ -112,15 +96,10 @@ the hash in the repo's document (`trustedConfigHash`) only if the file still has
 purely the repo's own override, or absent. `start` is the same: repo-only, no stack default,
 because a start sequence is inherently project-specific.
 
-This also opens a natural follow-up for later (not v1): when a repo has multiple tracked paths,
-the edit modal could pre-populate a build/test step per path from that path's stack default,
-the same way `pathStacks` placeholders work today — giving the user something to prune/edit
-rather than a blank list. Worth doing once the core engine exists, not before.
-
 ## Execution model
 
-**Transient actions** (`push`, `fetch`) keep a simple request/response shape — invoke the IPC
-handler, wait, get exit code + stdout/stderr back, show it in the existing `ActionsMenu` dropdown.
+**Transient actions** (`push`, `fetch`, `pull`) have a simple request/response shape — invoke the
+IPC handler, wait, get exit code + stdout/stderr back, show it in the `ActionsMenu` dropdown.
 No streaming needed for something that finishes in a few seconds.
 
 **Session actions** (`test`, `build`, `deploy`, `start`) run through a session: the main process
@@ -128,9 +107,8 @@ spawns each step's process and pushes its output live to every open window as IP
 (`session:status`, `session:line` — see `electron/ipc/sessions.js`); the renderer just listens.
 
 Concurrency rule: **one running session per repo**, any number across repos. The common case
-it serves: the front of one project and the API of another, running side by side. (It used to be
-one session for the whole app, which forced a plain terminal for exactly that case.) Within a repo
-one is still the limit — two actions sharing a working tree, a port and a node_modules would step
+it serves: the front of one project and the API of another, running side by side. Within a repo
+one is the limit — two actions sharing a working tree, a port and a node_modules would step
 on each other, and "which test run is this" would stop being obvious.
 
 Starting an action in a repo that already has a session running is refused with a message naming
@@ -160,9 +138,7 @@ the log jumped.
 
 A sub-process that crashes on its own (non-zero exit while siblings are still running) is flagged
 in its tab as crashed, distinctly from a deliberate stop. Siblings keep running — no cascading
-kill by default. If that turns out to be annoying in practice (e.g. the shared lib's watcher
-dying should probably take frontend/backend down with it) that's a per-session opt-in for later,
-not a v1 default.
+kill.
 
 ## Log capture
 
@@ -178,20 +154,13 @@ sessions."
 No stdin, by agreement — tail-only, no fancy interaction with the running process. That keeps
 the main process to plain piped `stdout`/`stderr`, pushed one-directionally to the renderer as IPC
 events (`session:status`, `session:line` — `electron/ipc/sessions.js`); stop/restart/close are
-ordinary `ipcRenderer.invoke()` calls the other direction. No need for a real pseudo-terminal
-(`node-pty`). If that scope ever changes, it's a bigger change than it sounds like (native module,
-platform-specific quirks), so worth keeping tail-only as a deliberate boundary rather than
-something that creeps in later.
+ordinary `ipcRenderer.invoke()` calls the other direction. No pseudo-terminal (`node-pty`): adding
+stdin would mean a native module and platform quirks, so tail-only is a deliberate boundary.
 
-Going over IPC rather than a network transport also removes a whole class of problem: there's no
-reconnect-detection anywhere, because IPC listeners don't drop and reconnect the way a network
-connection does — the renderer either exists or it doesn't. The only case left is a full renderer
-reload, which just re-runs `connect()` from scratch, already handled by a fresh
-`session:getReplay` call before it subscribes.
+IPC listeners don't drop the way a network connection does, so there is no reconnect logic. A
+reloaded renderer re-runs `connect()`, which calls `session:getReplay` before it subscribes.
 
-ANSI color rendering on the client side is a good candidate for `xterm.js` — it's the de facto
-standard for this (VS Code uses it), handles ANSI/VT100 sequences correctly, and works fine in a
-read-only/no-input mode by simply not wiring up its input handler.
+The panel renders plain monospace text; ANSI escape sequences are not interpreted.
 
 ## Terminal panel UI
 
@@ -212,24 +181,15 @@ Split is the more useful default for `start` groups you specifically want to wat
 (shared + backend + frontend); tabs suit a session with many steps or a narrower panel. Offer
 both, remember the user's last choice.
 
-Some always-visible indicator belongs outside the panel too — in the sidebar, near "Scan now" —
-so collapsing the panel doesn't make it easy to forget something is running. With a single global
-session this is just a light/status pill (idle vs. "RepoName — build running"), not a count.
+The sidebar pill near "Scan now" stays visible when the panel is collapsed, so a running session
+is never out of sight.
 
-## Non-goals (v1)
+## Non-goals
 
-Explicitly out of scope for the first pass, so they don't creep in by accident:
+Deliberately out of scope:
 
 - stdin / typing into a running process
 - dependency ordering between `start` steps (e.g. "wait for shared's first build before starting
   backend") — steps launch together, full stop
 - health checks / port detection / readiness probes
 - persisted history of past sessions once closed
-
-## Open questions
-
-None outstanding for v1. The step-list editor lives in the repo edit modal, on its own rail item
-per action (About / Tracked Paths & Stack / Remotes / Test / Build / Deploy / Start) — resolved in
-favor of that over a flat two-column form once the modal had enough sections to need one. ANSI
-color rendering (`xterm.js`) is still just the "nice to have" it always was — the terminal panel
-renders plain monospace text today, not colored escape sequences.

@@ -9,7 +9,6 @@ import {
   stopSession,
   closeSession,
   getSessionsReplay,
-  getSessionsMeta,
   getRunningSessionFor,
   onSessionEvent,
   killAllSessionProcesses,
@@ -36,6 +35,9 @@ async function until(check, ms = 5000) {
 }
 
 after(() => killAllSessionProcesses());
+
+// The sessions as the window sees them on (re)attach.
+const getSessionsMeta = () => getSessionsReplay();
 
 describe('sessions — one per repo, several at once', { skip }, () => {
   test('two repos can each run a long-lived session at the same time', async () => {

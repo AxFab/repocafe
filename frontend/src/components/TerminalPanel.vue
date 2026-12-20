@@ -5,9 +5,7 @@ import { useSession } from '../composables/useSession.js';
 const { session, sessions, showSession, panelOpen, panelWidth, stopSession, restartStep, closeSession } =
   useSession();
 
-// Persisted across reloads on this machine — this is the user's own app running on their own
-// disk, not an in-conversation preview, so localStorage is the right tool (see docs/actions.md:
-// "Offer both, remember the user's last choice").
+// The split/tabs choice is remembered across launches (localStorage).
 const viewMode = ref(localStorage.getItem('repocafe.terminalView') || 'split'); // 'split' | 'tabs'
 watch(viewMode, (v) => {
   try {
@@ -64,9 +62,8 @@ function hide() {
   panelOpen.value = false;
 }
 
-// Auto-scroll every visible step output to its latest line. Simple and always-on rather than
-// tracking whether the user scrolled up to read history — a reasonable v1 tradeoff for a local
-// dev tool where output is usually watched live, not scrolled back through mid-run.
+// Auto-scroll every visible step output to its latest line — always on, without tracking whether
+// the user scrolled up: output here is mostly watched live.
 const stepEls = {};
 function setStepEl(id, el) {
   if (el) stepEls[id] = el;

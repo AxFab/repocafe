@@ -1,12 +1,8 @@
 // Session watching/control — replay, live output, stop/restart/close. Starting a session lives in
 // repos.js (repos:runAction), since starting one is inherently repo+action-scoped.
 //
-// Live output is a plain IPC event pushed to every open window, and there is deliberately no
-// reconnect handling anywhere: IPC listeners don't drop and reconnect the way a network
-// connection does — the renderer either exists or it doesn't. The only case left is a full
-// renderer reload (a dev HMR full-reload, or the window navigating), which re-runs
-// useSession.js's connect() from scratch, and that already does a fresh session:getReplay before
-// subscribing.
+// Live output is an IPC event pushed to every open window. A reloaded renderer re-runs
+// useSession.js's connect(), which replays every session (session:getReplay) before subscribing.
 import { ipcMain, BrowserWindow } from 'electron';
 import {
   stopSession,

@@ -81,8 +81,6 @@ describe('scan — working tree details', { skip }, () => {
     writeFileSync(path.join(repo, 'fresh', 'n.txt'), 'n\n');
     const r = await scanOne(repo);
     assert.equal(r.changedFiles, 3);
-    assert.equal(r.hasStaged, true);
-    assert.equal(r.hasUntracked, true);
     assert.equal(r.pathStatuses[0].dot, 'red');
   });
 
@@ -130,7 +128,7 @@ describe('scan — remotes and branches', { skip }, () => {
     assert.equal(r.needsPush, true);
   });
 
-  test('local branches report what is not pushed: ahead, gone, or no upstream', async () => {
+  test('unpushed branches are reported as at risk: upstream gone, or no upstream', async () => {
     const repo = createRepo(root, 'branches');
     withOrigin(repo);
     git(repo, 'branch', '-q', '--set-upstream-to=origin/main');
@@ -144,11 +142,11 @@ describe('scan — remotes and branches', { skip }, () => {
     git(repo, 'checkout', '-q', '-b', 'local-only');
 
     const r = await scanOne(repo);
-    const b = Object.fromEntries(r.branches.map((x) => [x.name, x]));
-    assert.equal(b.wip.gone, true);
+    const b = Object.fromEntries(r.atRisk.branches.map((x) => [x.name, x]));
+    assert.equal(b.wip.gone, true, 'its remote branch was deleted');
     assert.equal(b['local-only'].upstream, null);
     assert.equal(b['local-only'].current, true);
-    assert.equal(b.main.upstream, 'origin/main');
+    assert.equal(b.main, undefined, 'main is on origin');
   });
 
   test('a lightweight tag is found when there is no annotated one', async () => {
@@ -269,7 +267,7 @@ describe('at risk — work that exists only on this machine', { skip }, () => {
     assert.deepEqual(r.atRisk.branches.map((b) => b.name), ['experiment']);
     assert.equal(r.atRisk.branches[0].ahead, null, 'never pushed');
     assert.equal(r.atRisk.branches[0].current, false);
-    assert.equal(r.needsPush, false, 'the current branch itself is fine — that is exactly what was missed before');
+    assert.equal(r.needsPush, false, 'the current branch itself is fine — the risk is elsewhere');
     assert.equal(r.atRisk.any, true);
   });
 

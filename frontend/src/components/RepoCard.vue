@@ -108,7 +108,7 @@ const statusLine = computed(() => {
   if (r.aheadCount > 0) sync.push(`${plural(r.aheadCount, 'commit')} ahead`);
   // behind is shown as the ↓N chip next to this line
   return {
-    // The one word that used to be a badge: tinted, but part of the sentence.
+    // The state word is tinted rather than boxed: the dots already carry the colour.
     lead: r.hasUncommitted ? plural(r.changedFiles, 'uncommitted file') : isStale.value ? 'Stale' : 'Clean',
     tone: r.hasUncommitted ? 'dirty' : isStale.value ? 'stale' : 'clean',
     rest: (sync.length ? `, ${sync.join(', ')}` : '') + ` · ${commitBit}`,
@@ -132,12 +132,8 @@ function dotDescription(dot) {
 }
 
 async function onSaveEdit(patch) {
-  // updateRepo() throws on any failure (validation error, IPC error, a clone failure like the
-  // one trackedPaths used to hit — see RepoEditModal.vue's save()). The modal itself already
-  // closed by the time this runs (it doesn't wait for the save to finish), so on failure the only
-  // way the user finds out anything went wrong is this banner — silently swallowing it here would
-  // make a real save failure look exactly like success, which is exactly what made the
-  // trackedPaths bug hard to notice in the first place.
+  // updateRepo() throws on any failure (validation, IPC). The modal has already closed by now, so
+  // this banner is the only place a failed save shows up — never swallow it.
   try {
     await updateRepo(props.repo.path, patch);
   } catch (err) {

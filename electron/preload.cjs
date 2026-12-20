@@ -4,15 +4,12 @@
 // is a specific, named call so the renderer's attack surface is exactly this list, not "anything
 // IPC can reach."
 //
-// Deliberately kept CommonJS (.cjs extension, regardless of the package's own "type": "module")
-// even though main.js is ESM — Electron's preload scripts have historically had rough edges with
-// ESM (especially under sandbox: true on older versions), so this sidesteps that entirely rather
-// than betting on it working on whatever Electron version ends up installed.
+// CommonJS on purpose (.cjs, while the package is "type": "module"): a sandboxed preload script
+// is loaded as CommonJS, so this works on every Electron version without depending on ESM preload
+// support.
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('repocafe', {
-  ping: () => ipcRenderer.invoke('ping'),
-
   listRepos: () => ipcRenderer.invoke('repos:list'),
   scanRepos: () => ipcRenderer.invoke('repos:scan'),
   // Re-reads every listed repo's status (no folder walk) — on window focus.

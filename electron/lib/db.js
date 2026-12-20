@@ -83,10 +83,9 @@ function readStringMap(value, fallback) {
   return fallback;
 }
 
-// Priority is pinned / normal / low; "archived" is a separate flag. Documents written before that
-// split hold one of five priorities — read them through these two instead of migrating:
-// critical and high → pinned, medium → normal, low → low, and the old 'archived' priority → normal
-// with the archived flag set. The next write of a priority replaces the old value.
+// Priority is pinned / normal / low; "archived" is a separate flag. A document may also hold
+// critical, high, medium or an 'archived' priority — these two translate them on read (critical
+// and high → pinned, medium → normal, 'archived' → normal with the flag set) rather than migrating.
 export const PRIORITIES = ['pinned', 'normal', 'low'];
 const LEGACY_PRIORITY = { critical: 'pinned', high: 'pinned', medium: 'normal', low: 'low', archived: 'normal' };
 export function readPriority(value) {

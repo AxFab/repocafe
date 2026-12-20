@@ -1,8 +1,7 @@
 import { reactive } from 'vue';
 
-// push/fetch only — the two "transient" actions (see docs/actions.md). test/build/deploy/start
-// go through useSession.js instead. Talks to the main process over IPC (window.repocafe, see
-// electron/preload.cjs) rather than fetch() — no repoPath encoding needed, it's a plain argument.
+// The built-in, transient actions — push, fetch, pull — which return a finished result (see
+// docs/actions.md). Session actions go through useSession.js instead.
 
 // Keyed by `${repoPath}:${actionKey}` -> boolean
 const pending = reactive({});

@@ -20,13 +20,12 @@ const DEV_SERVER_URL = process.env.ELECTRON_DEV_SERVER_URL;
  * Locks a renderer down to being exactly what this app needs it to be: one window, showing one
  * page, that never navigates anywhere.
  *
- * None of this is load-bearing today — the UI has no `window.open`, no `<webview>`, its only
- * external links (a remote's web page) are opened from this process by `open:remote` (see
+ * No feature relies on this — the UI has no `window.open`, no `<webview>`, its only external
+ * links (a remote's web page) are opened from this process by `open:remote` (see
  * ipc/settings.js), and it renders nothing but data this process handed it. It's here because the
  * renderer is the one part of the app that would execute somebody else's code if a dependency
  * ever turned hostile, and these three handlers are the difference between "a compromised
- * dependency can open a window with the preload bridge attached" and "it can't". Cheap to add
- * now, awkward to retrofit after a UI grows links and popups.
+ * dependency can open a window with the preload bridge attached" and "it can't".
  *
  * The CSP that pairs with this lives in `frontend/index.html` — see the comment there.
  */

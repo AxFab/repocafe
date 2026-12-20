@@ -1,8 +1,6 @@
 <script setup>
-// A tiny hand-drawn icon set — no icon library dependency (matches this app's "nothing on npm
-// but what's actually needed" posture). Every path uses straight lines/simple curves only (no
-// elliptical arcs) so it renders identically everywhere Chromium does, which is all that matters
-// since this only ever runs inside Electron's own renderer.
+// A tiny hand-drawn icon set — no icon library dependency. Straight lines and simple curves only
+// (no elliptical arcs), so every icon renders crisply at 1em.
 //
 // Sized via font-size (viewBox is 16x16, rendered at 1em x 1em) so a usage site controls size the
 // same way it already controls text size — no separate `size` prop to keep in sync.

@@ -1,8 +1,6 @@
-/* Self-hosted webfonts — no network at runtime.
- *
- * These used to be pulled from fonts.googleapis.com by a <link> in index.html, which contradicted
- * the whole point of the app (nothing leaves your machine) and broke the typography offline.
- * The .woff2 files sit right next to this file and are bundled by Vite into frontend/dist.
+/* Self-hosted webfonts — no network at runtime, so nothing leaves the machine and the typography
+ * works offline. The .woff2 files sit right next to this file and are bundled by Vite into
+ * frontend/dist.
  *
  * Both families are SIL Open Font License 1.1 — see OFL-Public-Sans.txt and
  * OFL-DM-Serif-Display.txt in this folder, and README.md for where the files came from and how to

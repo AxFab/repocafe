@@ -9,8 +9,10 @@ import { createTempHome, removeTempHome } from '../helpers/tmp-home.js';
 
 const home = createTempHome();
 const db = await import('../../electron/lib/db.js');
-const { resolveSteps, resolveAllActions, getActionOverrides, ACTION_KEYS, absoluteCwd } =
-  await import('../../electron/lib/actions.js');
+const { resolveAction, resolveRepoActions, ACTION_KEYS, absoluteCwd } = await import(
+  '../../electron/lib/actions.js'
+);
+const resolveSteps = (key, context) => resolveAction(key, context).steps;
 
 after(() => removeTempHome(home));
 
@@ -79,20 +81,21 @@ describe('resolveSteps — repo override', () => {
   });
 });
 
-describe('resolveAllActions / getActionOverrides', () => {
-  test('resolveAllActions covers every action key', () => {
-    const actions = resolveAllActions(REPO, pathStatuses, { stackDefaults });
+describe('resolveRepoActions', () => {
+  test('covers every built-in action key', () => {
+    const { actions } = resolveRepoActions(REPO, pathStatuses, { stackDefaults });
     assert.deepEqual(Object.keys(actions).sort(), [...ACTION_KEYS].sort());
   });
 
-  test('getActionOverrides reports [] for "nothing set", distinct from a resolved default', () => {
-    const overrides = getActionOverrides(REPO);
+  test('the raw overrides read [] for "nothing set", distinct from a resolved default', () => {
+    const { actions, overrides, sources } = resolveRepoActions(REPO, pathStatuses, { stackDefaults });
     assert.deepEqual(overrides.test, [], 'cleared override reads as empty');
     assert.equal(overrides.deploy.length, 1, 'explicit override reads as set');
     assert.deepEqual(overrides.start, []);
-
-    const resolved = resolveAllActions(REPO, pathStatuses, { stackDefaults });
-    assert.equal(resolved.test.length, 2, 'while resolution still fills in the stack defaults');
+    assert.equal(actions.test.length, 2, 'while resolution still fills in the stack defaults');
+    assert.equal(sources.test, 'default');
+    assert.equal(sources.deploy, 'local');
+    assert.equal(sources.start, null);
   });
 });
 
@@ -111,7 +114,7 @@ describe('absoluteCwd', () => {
   });
 });
 
-const { resolveRepoActions, actionMode } = await import('../../electron/lib/actions.js');
+const { actionMode } = await import('../../electron/lib/actions.js');
 
 describe('custom actions and .repocafe.json precedence', () => {
   const MONO = '/tmp/fixture/mono-custom';

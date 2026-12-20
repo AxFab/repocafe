@@ -18,7 +18,7 @@ describe('Needs attention follows the dots', () => {
     assert.equal(needsAttention(repo()), false);
   });
 
-  test('a repo with no remote (yellow dot) is in it — it was missing before', () => {
+  test('a repo with no remote (yellow dot) is in it', () => {
     assert.equal(needsAttention(repo({ pathStatuses: dot('yellow'), needsPush: true, hasRemote: false, aheadCount: 0 })), true);
   });
 

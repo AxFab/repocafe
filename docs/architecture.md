@@ -77,9 +77,8 @@ Per repo, three git processes started together, plus one if it has tags:
 
 A remote's ahead/behind costs nothing when its branch sha equals HEAD or when it's the upstream
 (status already has the counts); only a differing, non-upstream remote branch costs one
-`git rev-list --left-right --count`. A detached HEAD costs one `git log -1`. Before this, a repo
-cost about ten processes plus four per remote: on a 200-repo fixture the scan went from 2,067 git
-processes to 733, and from ~28 s to ~11 s on a two-core machine, with identical results.
+`git rev-list --left-right --count`. A detached HEAD costs one `git log -1`. On a 200-repo fixture
+a full scan runs 733 git processes and takes ~11 s on a two-core machine.
 
 Every one of these goes through a shared limiter (`electron/lib/limit.js`, `GIT_CONCURRENCY` =
 2× cores, clamped to 4–16), so a scan never has more than that many git processes alive. The
@@ -87,9 +86,8 @@ network commands (`fetch`/`push`) don't use it: they're user-triggered and can t
 and would otherwise stall scans behind them. `gitLimiter.stats` (`started`, `peak`) is what the
 integration tests assert the budget and the cap against.
 
-Local branches are also returned (`repo.branches`: name, upstream, ahead, behind, gone, current),
-and so is the branch's configured upstream straight from status (`upstream`, `upstreamAhead`,
-`upstreamBehind` — null when there's none or it's gone), which is what Pull uses.
+The branch's configured upstream comes straight from status (`upstream`, `upstreamAhead`,
+`upstreamBehind` — null when there's none or it's gone); that is what Pull uses.
 
 ## Work at risk (`repo.atRisk`, the "At risk" view)
 
@@ -170,10 +168,10 @@ working.
 A failure is classified from stderr — `auth`, `host-key`, `network`, `not-found`, `timeout` or
 `other` — with a hint (e.g. how to load a key in the agent). `repos:runAction` returns them as
 `failures: [{ remote, reason, hint }]`; a fetch also leaves `lastFetch: { at, ok, failures }` on
-the cached repo (memory only) so the row shows **fetch failed** until a fetch succeeds. Verified
+the cached repo (memory only) so the row shows **fetch failed** until a fetch succeeds. Checked
 against a real sshd: an unknown host key, a passphrase-protected key not in the agent and an
-HTTPS remote asking for a login used to wait for input; they now fail in under 200 ms, and the
-same key loaded in ssh-agent still works.
+HTTPS remote asking for a login all fail in under 200 ms, and the same key loaded in ssh-agent
+still works.
 
 ## Pull (`pullAndRefresh`, `fastForwardAndRefresh`)
 
@@ -204,7 +202,7 @@ falls back to `git describe --tags --long` (lightweight tags included). `--long`
 two. Returns `null` (not an error) when the repo has no tags at all — genuinely common, rendered
 in the UI as a quieter "no tags" rather than hidden. This is repo-level only, not per tracked path
 — `git describe` is a whole-repo concept, and a monorepo would need a tag-prefix convention to mean
-anything path-scoped, which is a bigger assumption than v1 makes.
+anything path-scoped.
 
 ## Persistence (`electron/lib/db.js`)
 
@@ -224,10 +222,10 @@ build step, and its API is synchronous, so nothing above `db.js` has to be async
   version of the repo's `.repocafe.json` actions — see docs/actions.md). When a repo has a valid
   `.repocafe.json`, its `paths`/`actions` take precedence over `trackedPaths`/`pathStacks`/
   `actionOverrides` here, section by section.
-- **Priorities from before the pinned/normal/low split** (critical, high, medium, low, and an
-  `archived` *priority*) are translated on read by `readPriority()`/`readArchived()`: critical and
-  high → pinned, medium → normal, the old archived priority → normal + `archived: true`. Nothing is
-  rewritten in bulk; the next save of that repo stores the new values (and keeps it archived).
+- **Other priority values** a document may hold (critical, high, medium, and an `archived`
+  *priority*) are translated on read by `readPriority()`/`readArchived()`: critical and high →
+  pinned, medium → normal, an archived priority → normal + `archived: true`. Nothing is rewritten
+  in bulk; the next save of that repo stores the translated values.
 - **`actionOverrides`** is nested inside the repo's own document — `{ test: [...], build: [...] }`,
   each an array of `{ name, cwd, command }` steps. It's one-to-one with a repo and always read
   with it, so nesting keeps a repo's whole state in one atomic write. An action whose key is

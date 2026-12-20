@@ -1,9 +1,8 @@
 import { ref, computed } from 'vue';
 import { VIEWS } from '../lib/repoFilters.js';
 
-// Renderer-side state, talking to the main process over IPC (window.repocafe, exposed by
-// electron/preload.cjs) — see docs/architecture.md. A repo path travels as a plain IPC argument,
-// not a URL segment, so nothing here has to encode one.
+// Renderer-side repo list, shared by every component, talking to the main process over IPC
+// (window.repocafe, exposed by electron/preload.cjs) — see docs/architecture.md.
 const repos = ref([]);
 const loading = ref(false);
 const scanning = ref(false);
@@ -113,34 +112,17 @@ async function updateRepo(repoPath, patch) {
   return repo;
 }
 
-/** Merges the remotes/needsPush/pathStatuses/actions an action run (push/test/build/deploy/fetch)
- *  returned back into the cached repo list, so status updates without waiting for a rescan. */
+/** Merges the refreshed status a push/fetch/pull returns into the list. */
 function applyActionResult(repoPath, result) {
   const idx = repos.value.findIndex((r) => r.path === repoPath);
-  if (idx === -1) return;
-  // push/fetch/pull return the repo's whole refreshed status — branch, last commit, ahead/behind,
-  // at-risk work — so everything on the row follows, not just the remotes.
-  if (result.status) {
-    repos.value[idx] = { ...repos.value[idx], ...result.status };
-    return;
-  }
-  const { remotes, needsPush, pathStatuses, actions } = result;
-  const patch = {};
-  if (remotes !== undefined) patch.remotes = remotes;
-  if (needsPush !== undefined) patch.needsPush = needsPush;
-  if (pathStatuses !== undefined) patch.pathStatuses = pathStatuses;
-  if (actions !== undefined) patch.actions = actions;
-  if (Object.keys(patch).length === 0) return;
-  repos.value[idx] = { ...repos.value[idx], ...patch };
+  if (idx === -1 || !result.status) return;
+  repos.value[idx] = { ...repos.value[idx], ...result.status };
 }
 
 // One count per built-in view, from the same predicate the view filters with (lib/repoFilters.js).
 const viewCounts = computed(() =>
   Object.fromEntries(Object.entries(VIEWS).map(([key, test]) => [key, repos.value.filter(test).length]))
 );
-const needsAttentionCount = computed(() => viewCounts.value.attention);
-const atRiskCount = computed(() => viewCounts.value.risk);
-const goneColdCount = computed(() => viewCounts.value.cold);
 
 /** Shared composable — repo list state lives at module scope, so every
  *  caller sees the same reactive data. */
@@ -154,9 +136,6 @@ export function useRepos() {
     namespaces,
     stacks,
     viewCounts,
-    needsAttentionCount,
-    goneColdCount,
-    atRiskCount,
     fetchRepos,
     scanNow,
     subscribeLive,

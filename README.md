@@ -33,14 +33,12 @@ RepoCafé is an Electron app: one process, no separate server to run.
 
 ```bash
 npm install
-cd frontend && npm install && cd ..
 ```
 
 **2. Run it in development** (Vite dev server + Electron, with hot reload):
 
 ```bash
-cd frontend && npm run dev    # terminal 1 — http://localhost:5173
-npm run dev                   # terminal 2 — launches the Electron window
+npm run dev
 ```
 
 On first run this creates `~/.repocafe/config.json` and `~/.repocafe/db.pdb`. Open **Settings**
@@ -56,8 +54,7 @@ npm run build   # builds frontend/dist
 npm start
 ```
 
-Neither package is published to npm — everything here is a local-only workspace, installed
-straight from this repo.
+The package isn't published to npm — it's installed straight from this repo.
 
 ## Tests
 

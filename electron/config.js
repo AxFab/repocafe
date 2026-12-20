@@ -113,7 +113,7 @@ export function expandHome(p) {
 /**
  * Merges a parsed config.json over the defaults so a partially-filled file still works.
  * stackDefaults and openWith merge one level deeper, so overriding one entry doesn't drop the
- * others. A legacy single `scanRoot` (before multiple roots existed) becomes a one-item
+ * others. A single `scanRoot` (the key older config files use) becomes a one-item
  * `scanRoots`; if both are present, `scanRoots` wins.
  */
 export function mergeWithDefaults(parsed) {

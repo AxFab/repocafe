@@ -315,11 +315,6 @@ export function closeSession(sessionId) {
   return { ok: true };
 }
 
-/** Every session's metadata, oldest first. */
-export function getSessionsMeta() {
-  return [...sessions.values()].map(sessionMeta);
-}
-
 /** Every session with its buffered lines — what a (re)attaching window replays. */
 export function getSessionsReplay() {
   return [...sessions.values()].map(sessionReplay);

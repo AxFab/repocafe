@@ -61,7 +61,7 @@ Deliberate gaps, in rough priority order — good first contributions:
 - `electron/lib/git-scanner.js`'s remote fan-out (`fetchRemotesAndRefresh`,
   `pushRemotesAndRefresh`) — doable offline against a bare repo used as a local remote, which is
   also the only way to cover the ahead/behind counts.
-- `electron/ipc/*` — the handlers are thin, but nothing pins their response shapes down today.
+- `electron/ipc/*` — the handlers are thin, but nothing pins their response shapes down yet.
   Requires stubbing `ipcMain`.
 - The Vue components. There's no renderer test setup at all; adding one means adding real
   dependencies (a DOM environment), so it's a conscious "not yet" rather than an oversight.

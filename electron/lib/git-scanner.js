@@ -507,13 +507,10 @@ async function computeStatus(repoPath, { trackedPaths, uncheckedRemotes, pathSta
   return {
     branch: state.branch,
     hasUncommitted: entries.length > 0,
-    hasUntracked: entries.some((e) => e.code === '??'),
-    hasStaged: entries.some((e) => e.code[0] !== ' ' && e.code[0] !== '?'),
     changedFiles: entries.length,
     aheadCount: upstreamRemote?.ahead ?? 0,
     behindCount: upstreamRemote?.behind ?? 0,
     hasRemote: remotes.length > 0,
-    hasUpstream: !!upstreamRemote,
     // The branch's configured upstream, straight from git status — what `pull --ff-only` uses.
     // upstreamAhead/Behind are null when there's no upstream or it's gone from the remote.
     upstream: state.upstream,
@@ -522,16 +519,6 @@ async function computeStatus(repoPath, { trackedPaths, uncheckedRemotes, pathSta
     atRisk,
     needsPush,
     remotes,
-    // Every local branch with what's at risk on it — the groundwork for a "not pushed anywhere"
-    // view: ahead of its upstream, upstream gone, or no upstream at all.
-    branches: [...state.branches.entries()].map(([name, b]) => ({
-      name,
-      current: name === state.branch,
-      upstream: b.upstream,
-      ahead: b.ahead,
-      behind: b.behind,
-      gone: b.gone,
-    })),
     pathStatuses,
     trackedPaths: effectiveTracked,
     pathStacks: effectiveStacks,
