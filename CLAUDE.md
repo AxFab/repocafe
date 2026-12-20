@@ -9,7 +9,7 @@ RepoCafé is a local dashboard for every git repo under a configured root: prior
 status per tracked path, ahead/behind per remote, last-tag-and-commits-since, and one-click
 push/fetch/test/build/deploy/start — the last four running as live-streamed sessions in a
 terminal panel. Single-user, local-only Electron desktop app: no server, no auth, no network
-calls beyond `git` itself.
+calls beyond `git` itself — except opt-in update checks against GitHub Releases (`docs/updates.md`).
 
 Stack: Electron main process (Node) + Vue 3/Vite renderer, talking to each other over IPC only —
 no HTTP, no fetch, no SSE/WebSocket anywhere in the app. Persistence is `@axfab/pocket-db`, an
@@ -50,6 +50,7 @@ alone — bugs in this area tend to show up only under that kind of concrete che
 ```
 electron/
   main.js                 App/window lifecycle, registers IPC handlers, kills sessions on quit
+  updater.js               Update check/download/install over GitHub Releases (see docs/updates.md)
   preload.cjs              contextBridge surface — the only API the renderer can reach (CommonJS
                             deliberately, unlike everything else here — see its own header comment)
   config.js                 ~/.repocafe/config.json load/defaults/merge, getConfig()/saveConfig()
@@ -112,6 +113,8 @@ frontend/src/
 `docs/actions.md` — the six-action taxonomy, step-list resolution chain, and the full session
 engine design (concurrency rule, process-tree kill, ring buffers, terminal panel). Read this before
 touching anything action- or session-related.
+
+`docs/updates.md` — the update flow (opt-in, per-platform modes, releasing, testing locally).
 
 `docs/architecture.md` — repo scanning, the tracked-path/stack model, remotes, the last-tag
 indicator, the DB schema and its migration pattern, the Electron/IPC request flow, and the config

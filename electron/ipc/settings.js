@@ -14,6 +14,7 @@ import { fetchPortalIcon } from '../lib/favicon.js';
 import { getRepoRow } from '../lib/db.js';
 import { invalidateCache } from '../lib/cache.js';
 import { refreshCachedLinks } from './repos.js';
+import { scheduleUpdateChecks } from '../updater.js';
 
 const execFileAsync = promisify(execFile);
 const OPEN_TARGETS = ['editor', 'terminal', 'files'];
@@ -45,6 +46,7 @@ function settingsPayload() {
     openWith: config.openWith,
     portals: config.portals,
     activityAuthors: config.activityAuthors ?? [],
+    updates: config.updates,
     globalEmail,
     defaults: { openWith: defaultOpenWith(), portals: DEFAULT_PORTALS },
     platform: process.platform,
@@ -75,6 +77,8 @@ export function registerSettingsHandlers() {
     } catch (err) {
       return { error: `Couldn't write the config file: ${err.message}` };
     }
+
+    if (validated.patch.updates !== undefined) scheduleUpdateChecks();
 
     if (rescan) invalidateCache();
     else if (validated.patch.portals !== undefined) refreshCachedLinks();

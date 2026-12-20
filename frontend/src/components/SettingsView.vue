@@ -3,9 +3,37 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import Icon from './Icon.vue';
 import { useSettings } from '../composables/useSettings.js';
 import { useRepos } from '../composables/useRepos.js';
+import { useUpdates } from '../composables/useUpdates.js';
 
 const { settings, loadSettings, saveSettings, showNotice } = useSettings();
 const { repos, scanNow } = useRepos();
+const updates = useUpdates();
+const autoCheckSaving = ref(false);
+
+async function toggleAutoCheck(event) {
+  autoCheckSaving.value = true;
+  try {
+    await updates.setAutoCheck(event.target.checked);
+  } catch (err) {
+    showNotice(err.message);
+  } finally {
+    autoCheckSaving.value = false;
+  }
+}
+
+const updateLine = computed(() => {
+  const s = updates.status.value;
+  if (!s) return '';
+  switch (s.phase) {
+    case 'checking': return 'Checking…';
+    case 'up-to-date': return 'You have the latest version.';
+    case 'available': return `Version ${s.version} is available.`;
+    case 'downloading': return `Downloading ${s.version}… ${s.percent}%`;
+    case 'ready': return `Version ${s.version} is downloaded — restart to install it.`;
+    case 'error': return s.error;
+    default: return '';
+  }
+});
 
 // Edits happen on a draft; nothing reaches config.json until Save.
 const draft = reactive({
@@ -376,6 +404,57 @@ function previewUrl(portal) {
       </div>
     </section>
 
+
+    <section class="block">
+      <h2>Updates</h2>
+      <p class="block-desc">
+        RepoCafé {{ updates.status.value?.currentVersion }}.
+        <template v-if="!updates.supported.value">
+          This is a development build: updates come from git, not from releases.
+        </template>
+        <template v-else>
+          New versions come from the project's GitHub releases. Checking sends one request to GitHub;
+          downloading and restarting always wait for you.
+          <template v-if="!updates.canInstall.value">
+            This copy can't replace itself, so an update opens the download page instead.
+          </template>
+        </template>
+      </p>
+      <template v-if="updates.supported.value">
+        <label class="check-row">
+          <input
+            type="checkbox"
+            :checked="settings?.updates?.checkAutomatically === true"
+            :disabled="autoCheckSaving"
+            @change="toggleAutoCheck"
+          />
+          Check for updates automatically
+        </label>
+        <div class="update-row">
+          <button
+            class="btn small"
+            :disabled="['checking', 'downloading', 'ready'].includes(updates.status.value?.phase)"
+            @click="updates.checkNow()"
+          >
+            Check now
+          </button>
+          <template v-if="updates.status.value?.phase === 'available'">
+            <button v-if="updates.canInstall.value" class="btn small primary" @click="updates.download()">Download</button>
+            <button v-else class="btn small primary" @click="updates.openReleasePage()">Get it on GitHub</button>
+            <button class="btn small link" @click="updates.openReleasePage()">What's new</button>
+          </template>
+          <button
+            v-if="updates.status.value?.phase === 'ready'"
+            class="btn small primary"
+            @click="updates.install()"
+          >
+            Restart now
+          </button>
+          <span class="update-status" :class="{ error: updates.status.value?.phase === 'error' }">{{ updateLine }}</span>
+        </div>
+      </template>
+    </section>
+
     <div class="save-bar" :class="{ visible: dirty || formError }">
       <span v-if="formError" class="save-error">{{ formError }}</span>
       <span v-else class="save-hint">Unsaved changes</span>
@@ -388,6 +467,31 @@ function previewUrl(portal) {
 </template>
 
 <style scoped>
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 13px var(--font-sans);
+  color: var(--ink);
+  margin-bottom: 12px;
+}
+
+.update-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-status {
+  font: 400 12.5px var(--font-sans);
+  color: var(--muted);
+}
+
+.update-status.error {
+  color: var(--danger, #a4412b);
+}
+
 .settings {
   max-width: 760px;
   padding-bottom: 80px;

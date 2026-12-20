@@ -117,3 +117,25 @@ describe('isValidWebUrlTemplate', () => {
     assert.equal(isValidWebUrlTemplate('https://x.com/{path}/{branch}'), false);
   });
 });
+
+describe('validateSettingsPatch — updates', () => {
+  test('on and off are accepted', () => {
+    assert.deepEqual(validateSettingsPatch({ updates: { checkAutomatically: true } }).patch, {
+      updates: { checkAutomatically: true },
+    });
+    assert.deepEqual(validateSettingsPatch({ updates: { checkAutomatically: false } }).patch, {
+      updates: { checkAutomatically: false },
+    });
+  });
+
+  test('anything else is refused — including going back to "not asked"', () => {
+    for (const updates of [null, [], 'on', {}, { checkAutomatically: null }, { checkAutomatically: 'true' }]) {
+      assert.ok(validateSettingsPatch({ updates }).error, JSON.stringify(updates));
+    }
+  });
+
+  test('extra keys are dropped', () => {
+    const { patch } = validateSettingsPatch({ updates: { checkAutomatically: true, feedUrl: 'https://evil' } });
+    assert.deepEqual(patch.updates, { checkAutomatically: true });
+  });
+});

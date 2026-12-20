@@ -50,6 +50,18 @@ contextBridge.exposeInMainWorld('repocafe', {
   openRepo: (repoPath, target) => ipcRenderer.invoke('open:repo', repoPath, target),
   openRemote: (repoPath, remoteName) => ipcRenderer.invoke('open:remote', repoPath, remoteName),
 
+  // Updates (electron/updater.js): status is { phase, mode, currentVersion, version, percent, error }.
+  getUpdateStatus: () => ipcRenderer.invoke('update:getStatus'),
+  checkForUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  openReleasePage: () => ipcRenderer.invoke('update:openReleasePage'),
+  onUpdateStatus: (callback) => {
+    const listener = (event, status) => callback(status);
+    ipcRenderer.on('update:status', listener);
+    return () => ipcRenderer.removeListener('update:status', listener);
+  },
+
   // Sessions: one per repo at most, several at once across repos.
   getSessionReplay: () => ipcRenderer.invoke('session:getReplay'),
   stopSession: (sessionId) => ipcRenderer.invoke('session:stop', sessionId),

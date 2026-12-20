@@ -49,6 +49,16 @@ describe('mergeWithDefaults', () => {
   });
 });
 
+describe('mergeWithDefaults — updates', () => {
+  test('update checks are not asked yet by default, and a stored answer survives', () => {
+    assert.deepEqual(config.mergeWithDefaults({}).updates, { checkAutomatically: null });
+    assert.deepEqual(config.mergeWithDefaults({ updates: { checkAutomatically: true } }).updates, {
+      checkAutomatically: true,
+    });
+    assert.deepEqual(config.mergeWithDefaults({ updates: 'garbage' }).updates, { checkAutomatically: null });
+  });
+});
+
 describe('defaultOpenWith', () => {
   test('macOS defaults go through `open -a`, which needs no PATH setup', () => {
     const d = config.defaultOpenWith('darwin');

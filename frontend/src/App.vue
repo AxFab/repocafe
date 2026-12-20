@@ -8,6 +8,8 @@ import TrustDialog from './components/TrustDialog.vue';
 import BulkActions from './components/BulkActions.vue';
 import DiskView from './components/DiskView.vue';
 import ActivityView from './components/ActivityView.vue';
+import UpdateCard from './components/UpdateCard.vue';
+import { useUpdates } from './composables/useUpdates.js';
 import { useDisk } from './composables/useDisk.js';
 import { formatBytes } from './lib/bytes.js';
 import Icon from './components/Icon.vue';
@@ -33,6 +35,7 @@ const {
 } = useRepos();
 const { session, sessions, runningCount, panelOpen, panelWidth, connect: connectSession } = useSession();
 const { settings, notice, loadSettings } = useSettings();
+const { connectUpdates } = useUpdates();
 
 const paletteOpen = ref(false);
 const searchText = ref('');
@@ -260,6 +263,7 @@ onMounted(() => {
   fetchStacks();
   loadSettings();
   connectSession();
+  connectUpdates();
   subscribeLive();
   loadDisk().catch(() => {});
   window.addEventListener('keydown', onGlobalKeydown);
@@ -348,6 +352,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="sidebar-footer">
+        <UpdateCard />
         <button class="palette-btn" title="Open a repo (⌘K)" @click="paletteOpen = true">
           <Icon name="search" />
           <span>Open a repo…</span>

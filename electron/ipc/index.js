@@ -8,6 +8,7 @@ import { registerSessionHandlers } from './sessions.js';
 import { registerSettingsHandlers } from './settings.js';
 import { registerDiskHandlers } from './disk.js';
 import { registerActivityHandlers } from './activity.js';
+import { registerUpdateHandlers } from './updates.js';
 
 export function registerIpcHandlers() {
   registerRepoHandlers();
@@ -15,4 +16,5 @@ export function registerIpcHandlers() {
   registerSettingsHandlers();
   registerDiskHandlers();
   registerActivityHandlers();
+  registerUpdateHandlers();
 }

@@ -12,8 +12,8 @@ RepoCafé scans a folder for git repositories and shows, per repo: dirty/clean s
 per tracked path, ahead/behind counts per remote, how far behind the last tag you are, and
 one-click push, fetch, test, build, deploy, and start — the last four streaming live output into a
 terminal panel, the same way you'd watch them in a real terminal. It's a single-user, local-only
-desktop app: no accounts, no server, no network calls beyond `git` itself, no data leaves your
-machine.
+desktop app: no accounts, no server, no network calls beyond `git` itself (and update checks, if
+you opt in), no data leaves your machine.
 
 ## Requirements
 
@@ -93,6 +93,14 @@ but the installer doesn't).
 Tagging a release (`git tag v0.1.0 && git push origin v0.1.0`) runs the same three builds on
 GitHub-hosted runners and attaches the results to a draft GitHub Release — see
 `.github/workflows/release.yml`.
+
+### Updates
+
+Packaged apps can update themselves from this repo's GitHub Releases. On first launch RepoCafé
+asks whether to check automatically; downloading and restarting always wait for a click. Windows
+and the Linux AppImage install the update in place; macOS (unsigned, see below) only tells you a new
+version is out and links to it. Publishing the draft release created by a `v*` tag is what makes an
+update visible. Details: [`docs/updates.md`](docs/updates.md).
 
 The macOS build is unsigned (no Apple Developer account involved) — the first time you open it,
 right-click the app and choose **Open** rather than double-clicking, or Gatekeeper will refuse it

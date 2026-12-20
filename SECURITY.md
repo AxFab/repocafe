@@ -7,7 +7,9 @@ you find a hole in that.
 ## Supported versions
 
 Only the latest release. RepoCafé is pre-1.0 and maintained by one person — there are no
-maintenance branches, and a fix ships in the next release rather than as a backport.
+maintenance branches, and a fix ships in the next release rather than as a backport. On Windows
+and the Linux AppImage, the app can install that release for you (Settings → Updates); on macOS
+it tells you a new one is out and links to it.
 
 ## What the app can do
 
@@ -34,17 +36,31 @@ maintenance branches, and a fix ships in the next release rather than as a backp
   no tracked file and aren't symlinks — all re-checked right before deleting, and refused while a
   session runs in that repo. They're deleted permanently, not moved to the Trash.
 - **Watch** each repo's `.git` directory for changes (read-only), to refresh its row.
+- **Update itself**, only from this repository's GitHub releases and only on your clicks: checking
+  (manually, or on a schedule once you've opted in), downloading, and restarting into the new
+  version are three separate decisions. The release source is fixed in the packaged app
+  (`app-update.yml`, written at build time); the UI can't change it or pass a URL. Restarting
+  stops running sessions, and the app tells you how many first. See [Updates](#updates) below.
 
 ## What it can't do
 
-- **No network of its own.** The app makes no HTTP requests in the background, has no telemetry,
-  no crash reporting, no auto-update, and no account. The only things that touch the network are
-  `git fetch`/`git push`, whatever command you configured, and one explicit exception: the
-  **Fetch icon** button in Settings downloads a git portal's favicon (https only, size-capped,
-  checked to actually be an image) and stores it in `config.json`. It never runs unless you click
-  it. Fonts and every other asset are bundled — enforced by a
+- **No network of its own, unless you say so.** The app has no telemetry, no crash reporting and no
+  account. The only things that touch the network are `git fetch`/`git push`, whatever command you
+  configured, and two explicit exceptions:
+  - the **Fetch icon** button in Settings downloads a git portal's favicon (https only,
+    size-capped, checked to actually be an image) and stores it in `config.json`. It never runs
+    unless you click it;
+  - **update checks** read the latest release's metadata from `github.com/AxFab/repocafe`. They
+    run when you click *Check now*, or a few times a day if you answered *Yes* to the question the
+    app asks once — before that answer, nothing is sent. Downloading an update and restarting into
+    it are each a separate click; nothing installs on its own. The download is checked against the
+    sha512 published with the release. Builds aren't code-signed yet, so that checksum is the
+    whole guarantee: whoever can publish a release on that GitHub repository can ship code to
+    users who accept the update. See [Updates](#updates) below.
+- **No remote content in the UI.** Fonts and every other asset are bundled — enforced by a
   Content Security Policy with `default-src 'none'`, not just by intent (see
-  `frontend/index.html`).
+  `frontend/index.html`). Release notes are never rendered in the app: *What's new* opens the
+  release page in your browser.
 - **No HTTP server, no open port.** The UI talks to the backend over Electron IPC. There is nothing
   listening for another process — or another machine — to connect to.
 - **No unrestricted bridge to Node.** The renderer runs with `contextIsolation: true`,
@@ -52,6 +68,29 @@ maintenance branches, and a fix ships in the next release rather than as a backp
   of named methods in `electron/preload.cjs` — no raw `ipcRenderer`, no `fs`, no `child_process`.
   It also can't navigate anywhere, open a window, or attach a `<webview>` (see `hardenContents()`
   in `electron/main.js`), and every browser permission request is denied.
+
+## Updates
+
+What an update can and can't promise, given how RepoCafé is built today:
+
+- **Source.** Only `github.com/AxFab/repocafe` releases, over HTTPS. Drafts and prereleases are
+  ignored; an update exists once a release is *published*.
+- **Integrity, not authenticity.** The download is checked against the sha512 listed in the
+  release's `latest*.yml`. That catches a corrupted or truncated download. It does not prove who
+  made the release: the checksum and the installer come from the same place, and the builds
+  aren't code-signed. So the trust anchor is the GitHub repository and the account that publishes
+  to it (2FA on, release publishing limited to the maintainer). Someone who controls those can
+  ship code to anyone who clicks *Download* then *Restart*.
+- **Consent.** No request before you answer the opt-in question; no download without a click; no
+  install without another one (`autoInstallOnAppQuit` is off — a downloaded update that you never
+  restart into is never installed).
+- **Privacy.** A check is a plain HTTPS request to GitHub, which sees your IP address and the app's
+  user agent, like any visit to the site. Nothing about your repositories, settings or usage is
+  sent.
+- **Rollback.** There is none: a broken release is fixed by publishing a newer one.
+- **What changes with signing.** A Developer ID (macOS) and an Authenticode certificate (Windows)
+  would let the OS verify the publisher, and would let macOS install updates in place. Until then,
+  the paragraph above is the honest state of things.
 
 ## Where the commands come from
 
@@ -126,10 +165,13 @@ No bug bounty — there's no money in this project.
 - Anything that escapes the renderer's sandbox or widens the `preload.cjs` bridge beyond its
   named methods.
 - Path traversal or injection through the `repos:patch` validation (`electron/lib/patch-validation.js`).
-- Anything that makes the app reach the network on its own, or leak local data off the machine.
+- Anything that makes the app reach the network on its own (an update check before the user opted
+  in counts), or leak local data off the machine.
+- Anything that gets the updater to download from somewhere other than this repository's
+  releases, or to install without the user's click.
 - A supply-chain problem in what's actually shipped: the runtime dependency tree is deliberately
-  tiny — Vue in the renderer, `@axfab/pocket-db` in the main process, and Electron itself — so a
-  real finding there matters.
+  small — Vue in the renderer, `@axfab/pocket-db` and `electron-updater` (with its own few
+  dependencies) in the main process, and Electron itself — so a real finding there matters.
 
 ### Out of scope
 
@@ -137,5 +179,7 @@ No bug bounty — there's no money in this project.
 - Anything requiring an attacker who already has your user account, your shell, or write access to
   `~/.repocafe`. At that point they don't need RepoCafé.
 - Unsigned macOS and Windows builds, and the Gatekeeper/SmartScreen warnings that come with them.
-  It's a known limitation of shipping without paid certificates, documented in the README.
+  It's a known limitation of shipping without paid certificates, documented in the README. The
+  same goes for "an update is only as trustworthy as the GitHub account that published it" — see
+  [Updates](#updates). A way to make the updater accept a release from anywhere *else* is in scope.
 - Vulnerabilities in the commands you point the app at, or in the repositories you scan.

@@ -149,12 +149,21 @@ function validateActivityAuthors(value) {
   return { value: out };
 }
 
+function validateUpdates(value) {
+  if (!isPlainObject(value)) return { error: 'Update settings must be an object.' };
+  if (typeof value.checkAutomatically !== 'boolean') {
+    return { error: 'Automatic update checks must be on or off.' };
+  }
+  return { value: { checkAutomatically: value.checkAutomatically } };
+}
+
 const VALIDATORS = {
   scanRoots: validateScanRoots,
   ignoredFolders: validateIgnoredFolders,
   openWith: validateOpenWith,
   portals: validatePortals,
   activityAuthors: validateActivityAuthors,
+  updates: validateUpdates,
 };
 
 export function validateSettingsPatch(body) {

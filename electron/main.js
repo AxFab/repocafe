@@ -8,6 +8,7 @@ import { registerIpcHandlers } from './ipc/index.js';
 import { killAllSessionProcesses } from './lib/session-manager.js';
 import { compactDb, closeDb } from './lib/db.js';
 import { stopWatching } from './ipc/repos.js';
+import { scheduleUpdateChecks, stopUpdateChecks } from './updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -106,6 +107,9 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
 
+  // Only arms anything if the user opted in to automatic update checks (see electron/updater.js).
+  scheduleUpdateChecks();
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -125,5 +129,6 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   killAllSessionProcesses();
   stopWatching();
+  stopUpdateChecks();
   closeDb();
 });

@@ -69,9 +69,25 @@
         "AppImage"
       ],
       "category": "Development"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "AxFab",
+      "repo": "repocafe",
+      "releaseType": "draft"
     }
   },
   "dependencies": {
-    "@axfab/pocket-db": "^0.1.5"
+    "@axfab/pocket-db": "^0.1.5",
+    "electron-updater": "^6.8.11"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AxFab/repocafe.git"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   }
 }

@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { normalizeUpdateSettings } from './lib/update-policy.js';
 
 // Everything the app persists lives in one directory. REPOCAFE_HOME overrides it — that's what
 // the test suite uses to point config + database at a throwaway temp dir instead of the real
@@ -100,6 +101,9 @@ function defaultConfig() {
     // Extra author identities (emails or names) counted as "me" by the activity journal, on top
     // of each repo's own user.email.
     activityAuthors: [],
+    // Update checks against GitHub Releases. null = not asked yet: no request is made until the
+    // user answers (see electron/updater.js).
+    updates: { checkAutomatically: null },
   };
 }
 
@@ -139,6 +143,7 @@ export function mergeWithDefaults(parsed) {
     openWith: { ...defaults.openWith, ...(rest.openWith || {}) },
     portals: Array.isArray(rest.portals) ? rest.portals : defaults.portals,
     activityAuthors: Array.isArray(rest.activityAuthors) ? rest.activityAuthors.filter((a) => typeof a === 'string') : [],
+    updates: normalizeUpdateSettings(rest.updates),
   };
 }
 
