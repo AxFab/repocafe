@@ -1,6 +1,6 @@
 {
   "name": "repocafe",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "RepoCafé — a local dashboard for every git repo on your machine. Electron app.",
   "author": "Fabien Bavent",
   "license": "Apache-2.0",
