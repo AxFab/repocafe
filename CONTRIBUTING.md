@@ -143,23 +143,20 @@ If you run into something that isn't documented and blocks you — open an issue
 
 ## Recognition
 
-Every contributor is credited in the `CHANGELOG` at release time.
+Every contributor is credited in the `CHANGELOG` at release time, under the name used in their
+commits — a real name or an alias, either is fine. Recurring contributors may also appear in the
+`README`.
 
-Recurring contributors might also appear in the `README` as well.
-
-For contributors, I'll ask for:
-- A **real first name** (minimum) — aliases are fine for commits, but I want to know who's in this community
-- A **real email address** (personal or professional) — this is how I'll reach you if needed and how attribution is tracked
-
-You can use an alias in your git commits. But when it comes to the community and the changelog, I want real people behind the names.
+Please commit with an email address you actually read: it's how I'll reach you if a contribution
+needs a follow-up.
 
 ---
 
 ## Licensing of contributions
 
-The project is under the [Apache License 2.0](LICENSE). There's no CLA to sign and no copyright
-assignment: by opening a pull request you contribute your work under that same license, which is
-what section 5 of the license says by default. You keep the copyright on what you wrote.
+The project is under the [Apache License 2.0](LICENSE). By opening a pull request you contribute
+your work under that same license (section 5 of the license), and you keep the copyright on what
+you wrote.
 
 Two practical consequences:
 

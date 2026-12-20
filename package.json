@@ -5,7 +5,7 @@
   "author": "Fabien Bavent",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=18"
+    "node": ">=22.12"
   },
   "private": true,
   "type": "module",
@@ -23,11 +23,11 @@
     "dist:linux": "npm run build && electron-builder --linux"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^5.2.4",
-    "electron": "^43.0.0",
-    "electron-builder": "^26.15.3",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "png2icons": "^2.0.1",
-    "vite": "^5.4.21",
+    "vite": "^8.4.4",
     "vue": "^3.5.41"
   },
   "build": {

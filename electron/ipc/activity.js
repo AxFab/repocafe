@@ -28,9 +28,13 @@ export function registerActivityHandlers() {
     return { commits, identities };
   });
 
-  ipcMain.handle('clipboard:writeText', (event, text) => {
+  ipcMain.handle('clipboard:writeText', async (event, text) => {
     if (typeof text !== 'string' || text.length > MAX_COPY) return { error: 'Nothing to copy.' };
-    clipboard.writeText(text);
-    return { ok: true };
+    try {
+      await clipboard.writeText(text);
+      return { ok: true };
+    } catch (err) {
+      return { error: `Couldn't copy: ${err.message}` };
+    }
   });
 }

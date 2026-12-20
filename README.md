@@ -17,7 +17,8 @@ machine.
 
 ## Requirements
 
-- Node.js 18 or newer to run it (22 or newer to develop on it — the test runner needs it)
+- Node.js 22.12 or newer (Vite and the test runner need it)
+- macOS 13 or later, or 64-bit Windows/Linux (Electron 45's own minimums)
 - `git` on your `PATH`
 
 No native module rebuild step, no C/C++ toolchain, nothing to compile. Local persistence uses
